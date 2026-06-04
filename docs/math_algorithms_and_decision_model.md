@@ -34,13 +34,8 @@ flowchart LR
 ```
 
 The optimizer is not simply trying to maximize drinking or hit a single peak.
-It is solving a constrained tracking problem:
-
-$$
-\text{find a schedule } s
-\quad \text{such that simulated BAC follows } b^\star(t)
-\quad \text{without violating safety constraints.}
-$$
+It is solving a constrained tracking problem: find a schedule $s$ such that the
+simulated BAC follows $b^\star(t)$ without violating safety constraints.
 
 Here, $b^\star(t)$ is the user-drawn target curve.
 
@@ -62,16 +57,12 @@ The model uses hours for time and grams for ethanol mass.
 
 The concentration and BAC conversions are:
 
-$$
-C(t) = \frac{B(t)}{V_d}
-$$
+$$ C(t) = \frac{B(t)}{V_d} $$
 
-$$
-b(t) = \frac{C(t)}{10}
-$$
+$$ b(t) = \frac{C(t)}{10} $$
 
 The factor of $10$ appears because $0.08\%$ BAC corresponds approximately to
-$0.8 \text{ g/L}$.
+$0.8 \mathrm{\ g/L}$.
 
 ## 3. From Body Profile to Distribution Volume
 
@@ -80,15 +71,11 @@ apparent ethanol distribution volume.
 
 For males:
 
-$$
-TBW = 2.447 - 0.09516A + 0.1074H + 0.3362W
-$$
+$$ TBW = 2.447 - 0.09516A + 0.1074H + 0.3362W $$
 
 For females:
 
-$$
-TBW = -2.097 + 0.1069H + 0.2466W
-$$
+$$ TBW = -2.097 + 0.1069H + 0.2466W $$
 
 where:
 
@@ -99,15 +86,11 @@ where:
 
 The Widmark-style distribution ratio is:
 
-$$
-r = \frac{TBW}{0.806W}
-$$
+$$ r = \frac{TBW}{0.806W} $$
 
 and the distribution volume is:
 
-$$
-V_d = Wr
-$$
+$$ V_d = Wr $$
 
 Interpretation:
 
@@ -125,29 +108,21 @@ natural sipping time.
 
 The ethanol mass in a serving is:
 
-$$
-G = V_{\text{ml}} \cdot ABV \cdot \rho_{\text{ethanol}}
-$$
+$$ G = V_{\mathrm{ml}} \cdot ABV \cdot \rho_{\mathrm{ethanol}} $$
 
 with:
 
-$$
-\rho_{\text{ethanol}} = 0.789 \text{ g/ml}
-$$
+$$ \rho_{\mathrm{ethanol}} = 0.789 \mathrm{\ g/ml} $$
 
 Standard drinks are:
 
-$$
-SD = \frac{G}{14}
-$$
+$$ SD = \frac{G}{14} $$
 
 where $14$ grams is the US standard-drink definition.
 
 The effective drink-specific baseline absorption constant is:
 
-$$
-k_a = k_{a,\text{base}} \cdot c
-$$
+$$ k_a = k_{a,\mathrm{base}} \cdot c $$
 
 where $c$ is the carbonation factor.
 
@@ -177,56 +152,35 @@ flowchart LR
 
 For drink event $i$:
 
-$$
-\frac{dS_i}{dt} = u_i(t) - k_{a,i}^{\text{eff}}(t)S_i(t)
-$$
+$$ \frac{dS_i}{dt} = u_i(t) - k_{a,i}^{\mathrm{eff}}(t)S_i(t) $$
 
 The food-modulated absorption constant is:
 
-$$
-k_{a,i}^{\text{eff}}(t)
-=
-\frac{k_{a,i}}{1 + \alpha F(t)}
-$$
+$$ k_{a,i}^{\mathrm{eff}}(t) = \frac{k_{a,i}}{1 + \alpha F(t)} $$
 
 where $\alpha$ controls how strongly food slows absorption.
 
 The food buffer decays as:
 
-$$
-\frac{dF}{dt} = -k_F F(t)
-$$
+$$ \frac{dF}{dt} = -k_F F(t) $$
 
 The starting food buffer depends on meal size, meal composition, and time since
 the meal:
 
-$$
-F(0) = F_{\text{meal}} e^{-k_F h}
-$$
+$$ F(0) = F_{\mathrm{meal}} e^{-k_F h} $$
 
 where $h$ is hours since the meal.
 
 The blood ethanol equation is:
 
-$$
-\frac{dB}{dt}
-=
-(1 - f_{\text{fp}})
-\sum_i k_{a,i}^{\text{eff}}(t)S_i(t)
--
-E(C)
-$$
+$$ \frac{dB}{dt} = (1 - f_{\mathrm{fp}}) \sum_i k_{a,i}^{\mathrm{eff}}(t)S_i(t) - E(C) $$
 
-where $f_{\text{fp}}$ is the first-pass fraction and $E(C)$ is hepatic
+where $f_{\mathrm{fp}}$ is the first-pass fraction and $E(C)$ is hepatic
 elimination.
 
 The elimination model is Michaelis-Menten:
 
-$$
-E(C)
-=
-V_{\max}\frac{C}{K_m + C}
-$$
+$$ E(C) = V_{\max}\frac{C}{K_m + C} $$
 
 This creates nonlinear decay:
 
@@ -241,20 +195,13 @@ The model estimates a baseline maximum elimination rate, then adjusts it.
 
 The weight-scaled baseline is approximately:
 
-$$
-V_{\max}
-=
-V_{\max,0}
-\left(\frac{W}{75}\right)^{0.7}
-\cdot m_{\text{tol}}
-\cdot m_{\text{age}}
-$$
+$$ V_{\max} = V_{\max,0} \left(\frac{W}{75}\right)^{0.7} \cdot m_{\mathrm{tol}} \cdot m_{\mathrm{age}} $$
 
 Conceptually:
 
 - $V_{\max,0}$ differs by sex.
-- $m_{\text{tol}}$ increases metabolic capacity for heavier drinking history.
-- $m_{\text{age}}$ reduces clearance after age 40, with a floor.
+- $m_{\mathrm{tol}}$ increases metabolic capacity for heavier drinking history.
+- $m_{\mathrm{age}}$ reduces clearance after age 40, with a floor.
 
 The tolerance term is metabolic only. It does not imply reduced behavioral
 impairment at a given BAC.
@@ -266,11 +213,7 @@ Monte Carlo ensemble around the point estimate.
 
 For a parameter $\theta$, the generic sampling pattern is:
 
-$$
-\theta^{(j)} = \theta_0 \exp(\epsilon_j),
-\qquad
-\epsilon_j \sim \mathcal{N}(0, \sigma_\theta^2)
-$$
+$$ \theta^{(j)} = \theta_0 \exp(\epsilon_j), \qquad \epsilon_j \sim \mathcal{N}(0, \sigma_\theta^2) $$
 
 Parameters sampled this way include:
 
@@ -282,19 +225,13 @@ Parameters sampled this way include:
 
 For a candidate schedule $s$, the simulator produces an ensemble:
 
-$$
-\{b^{(1)}_s(t), b^{(2)}_s(t), \ldots, b^{(N)}_s(t)\}
-$$
+$$ \{b^{(1)}_s(t), b^{(2)}_s(t), \ldots, b^{(N)}_s(t)\} $$
 
 From that ensemble, the planner derives:
 
-$$
-b_{50,s}(t) = P_{50}\left(\{b_s^{(j)}(t)\}_{j=1}^{N}\right)
-$$
+$$ b_{50,s}(t) = P_{50}\left(\{b_s^{(j)}(t)\}_{j=1}^{N}\right) $$
 
-$$
-b_{90,s}(t) = P_{90}\left(\{b_s^{(j)}(t)\}_{j=1}^{N}\right)
-$$
+$$ b_{90,s}(t) = P_{90}\left(\{b_s^{(j)}(t)\}_{j=1}^{N}\right) $$
 
 where $P_{50}$ and $P_{90}$ mean the 50th and 90th percentiles across the
 Monte Carlo ensemble.
@@ -313,9 +250,7 @@ penalized if the upper percentile crosses the ceiling.
 
 The user's curve is a set of anchors:
 
-$$
-\mathcal{A} = \{(t_k, b_k, w_k)\}_{k=1}^K
-$$
+$$ \mathcal{A} = \{(t_k, b_k, w_k)\}_{k=1}^K $$
 
 where:
 
@@ -325,19 +260,11 @@ where:
 
 Between anchors, the target is linearly interpolated:
 
-$$
-b^\star(t)
-=
-I_b\left(t; \{(t_k,b_k)\}_{k=1}^{K}\right)
-$$
+$$ b^\star(t) = I_b\left(t; \{(t_k,b_k)\}_{k=1}^{K}\right) $$
 
 Weights are also interpolated:
 
-$$
-w(t)
-=
-I_w\left(t; \{(t_k,w_k)\}_{k=1}^{K}\right)
-$$
+$$ w(t) = I_w\left(t; \{(t_k,w_k)\}_{k=1}^{K}\right) $$
 
 where $I_b$ and $I_w$ are piecewise-linear interpolation functions for BAC and
 importance weights.
@@ -381,9 +308,7 @@ flowchart LR
 
 For each slot $q$, the optimizer chooses:
 
-$$
-z_q = (\ell_q, d_q, g_q, r_q)
-$$
+$$ z_q = (\ell_q, d_q, g_q, r_q) $$
 
 where:
 
@@ -394,40 +319,26 @@ where:
 
 The fire decision is based on a logistic transform:
 
-$$
-p_q = \frac{1}{1 + e^{-\ell_q}}
-$$
+$$ p_q = \frac{1}{1 + e^{-\ell_q}} $$
 
 A drink is placed if:
 
-$$
-p_q \ge 0.5
-$$
+$$ p_q \ge 0.5 $$
 
 Drink choice is based on a softmax over available options:
 
-$$
-P(\text{drink}=m)
-=
-\frac{e^{d_{q,m}}}{\sum_j e^{d_{q,j}}}
-$$
+$$ P(\mathrm{drink}=m) = \frac{e^{d_{q,m}}}{\sum_j e^{d_{q,j}}} $$
 
 The final decoded drink is the highest-probability option.
 
 In continuous mode, grams are mapped between a minimum and maximum serving
 fraction:
 
-$$
-G_q
-=
-G_{\min} + x_q(G_{\max}-G_{\min})
-$$
+$$ G_q = G_{\min} + x_q(G_{\max}-G_{\min}) $$
 
 In discrete mode:
 
-$$
-G_q = G_{\text{serving}}
-$$
+$$ G_q = G_{\mathrm{serving}} $$
 
 The no-overlap rule prevents simultaneous drinking events. If a drink is still
 being consumed, a later overlapping event is skipped.
@@ -436,28 +347,13 @@ being consumed, a later overlapping event is skipped.
 
 The optimizer minimizes a scalar fitness:
 
-$$
-J(s)
-=
-J_{\text{track}}(s)
-+ J_{\text{peak}}(s)
-+ J_{\text{terminal}}(s)
-+ J_{\text{drinks}}(s)
-+ J_{\text{smooth}}(s)
-$$
+$$ J(s) = J_{\mathrm{track}}(s) + J_{\mathrm{peak}}(s) + J_{\mathrm{terminal}}(s) + J_{\mathrm{drinks}}(s) + J_{\mathrm{smooth}}(s) $$
 
 ### 10.1 Tracking Error
 
 The tracking term compares the median simulated BAC to the target curve:
 
-$$
-J_{\text{track}}(s)
-=
-\int
-w(t)
-\left(100\left[b_{50,s}(t)-b^\star(t)\right]\right)^2
-dt
-$$
+$$ J_{\mathrm{track}}(s) = \int w(t) \left(100\left[b_{50,s}(t)-b^\star(t)\right]\right)^2 dt $$
 
 The factor $100$ converts BAC-percent units into more numerically meaningful
 points. A $0.01\%$ BAC miss becomes roughly one unit before squaring.
@@ -467,20 +363,11 @@ points. A $0.01\%$ BAC miss becomes roughly one unit before squaring.
 The safety ceiling is treated as a hard practical constraint by using a large
 quadratic hinge penalty:
 
-$$
-J_{\text{peak}}(s)
-=
-\lambda_{\text{hard}}
-\left(100\left[
-\max_t b_{90,s}(t) - b_{\max}
-\right]_+\right)^2
-$$
+$$ J_{\mathrm{peak}}(s) = \lambda_{\mathrm{hard}} \left(100\left[ \max_t b_{90,s}(t) - b_{\max} \right]_+\right)^2 $$
 
 where:
 
-$$
-[x]_+ = \max(0,x)
-$$
+$$ [x]_+ = \max(0,x) $$
 
 and $b_{\max}$ is the configured ceiling.
 
@@ -488,14 +375,7 @@ and $b_{\max}$ is the configured ceiling.
 
 When a terminal goal is enforced:
 
-$$
-J_{\text{terminal}}(s)
-=
-\lambda_{\text{hard}}
-\left(100\left[
-b_{90,s}(T) - b_T
-\right]_+\right)^2
-$$
+$$ J_{\mathrm{terminal}}(s) = \lambda_{\mathrm{hard}} \left(100\left[ b_{90,s}(T) - b_T \right]_+\right)^2 $$
 
 where:
 
@@ -505,17 +385,13 @@ where:
 When terminal mode is "curve only", or when the terminal goal is only advisory,
 this term is zero:
 
-$$
-J_{\text{terminal}}(s) = 0
-$$
+$$ J_{\mathrm{terminal}}(s) = 0 $$
 
 ### 10.4 Drink Count Penalty
 
 The optimizer mildly prefers simpler schedules:
 
-$$
-J_{\text{drinks}}(s) = \lambda_D n_s
-$$
+$$ J_{\mathrm{drinks}}(s) = \lambda_D n_s $$
 
 where $n_s$ is the number of scheduled drink events.
 
@@ -526,13 +402,7 @@ tracks the target materially better.
 
 The optimizer mildly discourages jagged median trajectories:
 
-$$
-J_{\text{smooth}}(s)
-=
-\lambda_S
-\sum_k
-\left|b_{50,s}(t_{k+1}) - b_{50,s}(t_k)\right|
-$$
+$$ J_{\mathrm{smooth}}(s) = \lambda_S \sum_k \left|b_{50,s}(t_{k+1}) - b_{50,s}(t_k)\right| $$
 
 This term is not meant to override intent. It is a tie-breaker against
 unnecessarily oscillatory schedules.
@@ -545,15 +415,8 @@ If the optimizer tracked $b_{90}(t)$ to the target, the typical outcome would
 often undershoot the user curve. If it constrained only the median, the upper
 uncertainty band could cross the ceiling.
 
-The planner therefore uses:
-
-$$
-\text{tracking signal} = b_{50}(t)
-$$
-
-$$
-\text{constraint signal} = b_{90}(t)
-$$
+The planner therefore uses $b_{50}(t)$ as the tracking signal and $b_{90}(t)$
+as the constraint signal.
 
 This means the optimizer asks:
 
@@ -567,39 +430,22 @@ or alongside the global search.
 
 The instantaneous elimination rate in BAC-percent units is:
 
-$$
-R(b)
-=
-\frac{1}{10V_d}
-V_{\max}
-\frac{10b}{K_m + 10b}
-$$
+$$ R(b) = \frac{1}{10V_d} V_{\max} \frac{10b}{K_m + 10b} $$
 
 The time required to decay from $b_0$ to threshold $b_T$ is:
 
-$$
-\tau(b_0 \to b_T)
-=
-\int_{b_T}^{b_0}
-\frac{db}{R(b)}
-$$
+$$ \tau(b_0 \to b_T) = \int_{b_T}^{b_0} \frac{db}{R(b)} $$
 
 The max sustainable plateau is the largest $b$ such that:
 
-$$
-\tau(b \to b_T) \le \Delta_T
-$$
+$$ \tau(b \to b_T) \le \Delta_T $$
 
 where $\Delta_T$ is the available terminal window.
 
 The max one-shot peak is more generous. If a peak occurs before the active
 night ends, there is extra active-time decay before the terminal window:
 
-$$
-\tau(b_{\text{peak}} \to b_T)
-\le
-\Delta_T + \Delta_{\text{remaining active}}
-$$
+$$ \tau(b_{\mathrm{peak}} \to b_T) \le \Delta_T + \Delta_{\mathrm{remaining\ active}} $$
 
 ```mermaid
 flowchart TB
@@ -618,28 +464,17 @@ flowchart TB
 The approximate drink budget is based on steady-state elimination at a target
 BAC:
 
-$$
-G_{\max}
-\approx
-\frac{
-V_{\max}\frac{C^\star}{K_m+C^\star}
-}{
-1-f_{\text{fp}}
-}
-D
-$$
+$$ G_{\max} \approx \frac{ V_{\max}\frac{C^\star}{K_m+C^\star} }{ 1-f_{\mathrm{fp}} } D $$
 
 where:
 
 - $C^\star = 10b^\star$
 - $D$ is active drinking duration
-- $f_{\text{fp}}$ is first-pass fraction
+- $f_{\mathrm{fp}}$ is first-pass fraction
 
 The corresponding standard-drink estimate is:
 
-$$
-SD_{\max} \approx \frac{G_{\max}}{14}
-$$
+$$ SD_{\max} \approx \frac{G_{\max}}{14} $$
 
 This is a rough sanity check, not a final schedule. It ignores many timing
 details that the simulator later accounts for.
@@ -659,11 +494,7 @@ flowchart LR
   E -->|No| G["Show suggested taper and keep original curve"]
 ```
 
-The key rule is:
-
-$$
-\text{Do not silently replace } b^\star(t).
-$$
+The key rule is: do not silently replace $b^\star(t)$.
 
 If the user chooses an advisory goal such as $0.05\%$ or $0.02\%$, the planner
 computes whether the current drawn curve is consistent with that terminal
@@ -671,9 +502,7 @@ target at the shown horizon.
 
 If the drawn curve remains too high:
 
-$$
-b^\star(T) > b_T + \epsilon
-$$
+$$ b^\star(T) > b_T + \epsilon $$
 
 then the planner shows a taper suggestion, but the optimizer still follows the
 curve unless the user adopts the taper.
@@ -696,17 +525,11 @@ Let:
 The taper keeps anchors before $T_A$, adds or adjusts the active-end anchor,
 and adds:
 
-$$
-(T_E, b_T)
-$$
+$$ (T_E, b_T) $$
 
 The active-end BAC is capped below the safety ceiling:
 
-$$
-b_A
-=
-\min\left(b^\star(T_A), 0.95b_{\max}\right)
-$$
+$$ b_A = \min\left(b^\star(T_A), 0.95b_{\max}\right) $$
 
 The suggested curve is therefore a visible alternative objective, not a hidden
 constraint.
@@ -740,10 +563,7 @@ flowchart TB
 The warm start biases slots toward firing when the target curve is high and
 against firing when the target curve is low:
 
-$$
-\ell_q \approx -1.5 + 3
-\frac{b^\star(t_q)}{\max_t b^\star(t)}
-$$
+$$ \ell_q \approx -1.5 + 3 \frac{b^\star(t_q)}{\max_t b^\star(t)} $$
 
 This does not prescribe the final schedule. It gives the search a useful first
 guess: drink opportunities should be more likely near the parts of the curve
@@ -760,23 +580,16 @@ Common causes:
 
 Even a fast drink enters blood through absorption dynamics:
 
-$$
-\frac{dS_i}{dt} = u_i(t) - k_{a,i}^{\text{eff}}S_i(t)
-$$
+$$ \frac{dS_i}{dt} = u_i(t) - k_{a,i}^{\mathrm{eff}}S_i(t) $$
 
-If food is high, $k_{a,i}^{\text{eff}}$ is smaller. The target may demand a
+If food is high, $k_{a,i}^{\mathrm{eff}}$ is smaller. The target may demand a
 rise before the physiology can deliver one.
 
 ### 16.2 The Target Holds a Plateau Above Sustainable Metabolism
 
 To hold a plateau at BAC $b$, incoming absorbed ethanol must roughly balance:
 
-$$
-E(10b)
-=
-V_{\max}
-\frac{10b}{K_m + 10b}
-$$
+$$ E(10b) = V_{\max} \frac{10b}{K_m + 10b} $$
 
 If available drinks, phase timing, or safety constraints prevent that balance,
 the optimizer will undershoot.
@@ -785,9 +598,7 @@ the optimizer will undershoot.
 
 The objective can prefer a lower median if a closer median would cause:
 
-$$
-\max_t b_{90,s}(t) > b_{\max}
-$$
+$$ \max_t b_{90,s}(t) > b_{\max} $$
 
 The user sees this as the blue result line staying below the orange target.
 Mathematically, the optimizer is avoiding a large hard-penalty term.
@@ -796,9 +607,7 @@ Mathematically, the optimizer is avoiding a large hard-penalty term.
 
 If a final target is enforced, a high late-night target can be impossible:
 
-$$
-\tau(b^\star(T_A) \to b_T) > T_E - T_A
-$$
+$$ \tau(b^\star(T_A) \to b_T) > T_E - T_A $$
 
 The improved decision rule is to make this visible and advisory unless the
 curve itself includes the taper.
@@ -861,25 +670,15 @@ they are not the main objective.
 The planner is best understood as a constrained stochastic optimal-control
 problem:
 
-$$
-\min_s
-\int
-w(t)
-\left(100[b_{50,s}(t)-b^\star(t)]\right)^2dt
-+ \text{regularizers}
-$$
+$$ \min_s \int w(t) \left(100[b_{50,s}(t)-b^\star(t)]\right)^2dt + J_{\mathrm{reg}}(s) $$
 
 subject to:
 
-$$
-\max_t b_{90,s}(t) \le b_{\max}
-$$
+$$ \max_t b_{90,s}(t) \le b_{\max} $$
 
 and, only when terminal enforcement is active:
 
-$$
-b_{90,s}(T) \le b_T
-$$
+$$ b_{90,s}(T) \le b_T $$
 
 The model's practical behavior follows from those equations:
 
