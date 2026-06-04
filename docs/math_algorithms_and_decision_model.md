@@ -22,15 +22,15 @@ The planner separates intent from execution.
 
 ```mermaid
 flowchart LR
-  A[User intent: target BAC curve] --> D[Optimization objective]
-  B[Biology and meal context] --> C[PK parameter model]
-  E[Night phases and drink menus] --> F[Decision slots]
-  C --> G[Monte Carlo simulation]
-  F --> H[Candidate drink schedule]
+  A["User intent: target BAC curve"] --> D["Optimization objective"]
+  B["Biology and meal context"] --> C["PK parameter model"]
+  E["Night phases and drink menus"] --> F["Decision slots"]
+  C --> G["Monte Carlo simulation"]
+  F --> H["Candidate drink schedule"]
   H --> G
   G --> D
-  I[Safety ceiling and terminal goal] --> D
-  D --> J[Selected schedule and diagnostics]
+  I["Safety ceiling and terminal goal"] --> D
+  D --> J["Selected schedule and diagnostics"]
 ```
 
 The optimizer is not simply trying to maximize drinking or hit a single peak.
@@ -166,13 +166,13 @@ retain their own absorption behavior after they are placed into the same night.
 
 ```mermaid
 flowchart LR
-  D1[Drink event 1<br/>stomach S1] -->|ka1 modified by food| ABS[Absorption sum]
-  D2[Drink event 2<br/>stomach S2] -->|ka2 modified by food| ABS
-  D3[Drink event n<br/>stomach Sn] -->|kan modified by food| ABS
-  F[Food buffer F] -->|slows absorption| ABS
-  ABS -->|first-pass fraction removed| B[Blood ethanol B]
-  B -->|Michaelis-Menten elimination| OUT[Metabolized ethanol]
-  B --> C[BAC trajectory]
+  D1["Drink event 1: stomach S1"] -->|ka1 modified by food| ABS["Absorption sum"]
+  D2["Drink event 2: stomach S2"] -->|ka2 modified by food| ABS
+  D3["Drink event n: stomach Sn"] -->|kan modified by food| ABS
+  F["Food buffer F"] -->|slows absorption| ABS
+  ABS -->|first-pass fraction removed| B["Blood ethanol B"]
+  B -->|Michaelis-Menten elimination| OUT["Metabolized ethanol"]
+  B --> C["BAC trajectory"]
 ```
 
 For drink event $i$:
@@ -289,12 +289,15 @@ $$
 From that ensemble, the planner derives:
 
 $$
-b_{50,s}(t) = \operatorname{percentile}_{50}\{b_s^{(j)}(t)\}
+b_{50,s}(t) = P_{50}\left(\{b_s^{(j)}(t)\}_{j=1}^{N}\right)
 $$
 
 $$
-b_{90,s}(t) = \operatorname{percentile}_{90}\{b_s^{(j)}(t)\}
+b_{90,s}(t) = P_{90}\left(\{b_s^{(j)}(t)\}_{j=1}^{N}\right)
 $$
+
+where $P_{50}$ and $P_{90}$ mean the 50th and 90th percentiles across the
+Monte Carlo ensemble.
 
 Decision rationale:
 
@@ -325,7 +328,7 @@ Between anchors, the target is linearly interpolated:
 $$
 b^\star(t)
 =
-\operatorname{interp}\left(t; \{(t_k,b_k)\}\right)
+I_b\left(t; \{(t_k,b_k)\}_{k=1}^{K}\right)
 $$
 
 Weights are also interpolated:
@@ -333,20 +336,23 @@ Weights are also interpolated:
 $$
 w(t)
 =
-\operatorname{interp}\left(t; \{(t_k,w_k)\}\right)
+I_w\left(t; \{(t_k,w_k)\}_{k=1}^{K}\right)
 $$
+
+where $I_b$ and $I_w$ are piecewise-linear interpolation functions for BAC and
+importance weights.
 
 This makes the drawn curve the primary source of intent. The optimizer does not
 pick a hidden night shape; it tries to track the curve the user gave it.
 
 ```mermaid
 flowchart LR
-  A1[Anchor 1<br/>time and BAC] --> L[Piecewise-linear target]
-  A2[Anchor 2<br/>time and BAC] --> L
-  A3[Anchor 3<br/>time and BAC] --> L
-  A4[Anchor n<br/>time and BAC] --> L
-  L --> T[Target b*(t)]
-  L --> W[Importance weights w(t)]
+  A1["Anchor 1: time and BAC"] --> L["Piecewise-linear target"]
+  A2["Anchor 2: time and BAC"] --> L
+  A3["Anchor 3: time and BAC"] --> L
+  A4["Anchor n: time and BAC"] --> L
+  L --> T["Target curve"]
+  L --> W["Importance weights"]
 ```
 
 ## 9. Night Phases as Decision Boundaries
@@ -365,12 +371,12 @@ a drink or remain empty.
 
 ```mermaid
 flowchart LR
-  P1[Phase 1] --> S11[slot]
-  P1 --> S12[slot]
-  P2[Zero phase] --> Z1[forced empty]
-  P3[Phase 3] --> S31[slot]
-  P3 --> S32[slot]
-  P3 --> S33[slot]
+  P1["Phase 1"] --> S11["slot"]
+  P1 --> S12["slot"]
+  P2["Zero phase"] --> Z1["forced empty"]
+  P3["Phase 3"] --> S31["slot"]
+  P3 --> S32["slot"]
+  P3 --> S33["slot"]
 ```
 
 For each slot $q$, the optimizer chooses:
@@ -597,14 +603,14 @@ $$
 
 ```mermaid
 flowchart TB
-  A[Terminal target bT] --> B[Choose available decay window]
-  B --> C[Binary search candidate BAC b]
-  C --> D[Compute decay time tau(b -> bT)]
-  D --> E{tau <= window?}
-  E -->|yes| F[Candidate is feasible]
-  E -->|no| G[Candidate is too high]
-  F --> H[Raise lower bound]
-  G --> I[Lower upper bound]
+  A["Terminal target bT"] --> B["Choose available decay window"]
+  B --> C["Binary search candidate BAC b"]
+  C --> D["Compute decay time from b to bT"]
+  D --> E{"Is decay time within window?"}
+  E -->|Yes| F["Candidate is feasible"]
+  E -->|No| G["Candidate is too high"]
+  F --> H["Raise lower bound"]
+  G --> I["Lower upper bound"]
   H --> C
   I --> C
 ```
@@ -645,12 +651,12 @@ taper preferences.
 
 ```mermaid
 flowchart LR
-  A[Selected terminal preset] --> B{Curve Only?}
-  B -->|yes| C[No terminal penalty]
-  B -->|no| D[Estimate decay time to advisory target]
-  D --> E{Drawn curve already tapers enough?}
-  E -->|yes| F[Terminal target can be enforced]
-  E -->|no| G[Show suggested taper but keep original curve]
+  A["Selected terminal preset"] --> B{"Curve Only mode?"}
+  B -->|Yes| C["No terminal penalty"]
+  B -->|No| D["Estimate decay time to advisory target"]
+  D --> E{"Does the drawn curve taper enough?"}
+  E -->|Yes| F["Terminal target can be enforced"]
+  E -->|No| G["Show suggested taper and keep original curve"]
 ```
 
 The key rule is:
@@ -721,14 +727,14 @@ evolution strategy.
 
 ```mermaid
 flowchart TB
-  A[Initialize population around a warm start] --> B[Decode each vector into a schedule]
-  B --> C[Simulate each schedule across the MC ensemble]
-  C --> D[Compute tracking, constraints, and regularizers]
-  D --> E[Rank candidates by fitness]
-  E --> F[Update search distribution]
-  F --> G{Stopping rule met?}
-  G -->|no| B
-  G -->|yes| H[Verify best schedule with fresh ensemble]
+  A["Initialize population around a warm start"] --> B["Decode each vector into a schedule"]
+  B --> C["Simulate each schedule across the MC ensemble"]
+  C --> D["Compute tracking, constraints, and regularizers"]
+  D --> E["Rank candidates by fitness"]
+  E --> F["Update search distribution"]
+  F --> G{"Stopping rule met?"}
+  G -->|No| B
+  G -->|Yes| H["Verify best schedule with fresh ensemble"]
 ```
 
 The warm start biases slots toward firing when the target curve is high and
