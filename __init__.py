@@ -1,45 +1,41 @@
 """
-BAC Scheduler v4
+BAC Scheduler
 
-A pharmacokinetic optimizer for planning a night's drinking against a peak
-BAC target, with Monte Carlo uncertainty, terminal-sobriety constraint,
-per-drink absorption, food effects, and body-composition personalization.
+A CMA-ES-based optimizer that searches over drinking schedules to match a
+user-drawn BAC trajectory, subject to Monte Carlo safety constraints.
+
+The user expresses intent as a single adjustable BAC curve (anchors they
+drag in the web editor). There are no preset "night shapes" — the curve is
+the intent.
+
+Architecture:
+  biology.py        User profile, body composition, MC parameter sampling
+  drinks.py         Drink types, intake queue
+  dynamics.py       Shared batched ODE and RK4 integration
+  simulator.py      Schedule-to-dynamics adapter
+  schedule.py       Schedule representation + CMA-ES encoding
+  trajectories.py   TargetTrajectory + anchor-based curve builder
+  feasibility.py    Closed-form achievability diagnostics
+  optimizer.py      CMA-ES-based schedule optimization
+  stage4/           Flask web editor — the primary interface
 
 Public API:
-    UserProfile         - user input dataclass
-    DRINK_PRESETS       - dict of DrinkType presets (beer, wine, shot, ...)
-    DrinkType           - beverage class
-    generate_schedule   - top-level optimizer
-    format_schedule     - text summary of the plan
-    risk_summary        - peak BAC, time-to-sober, risk zones
-    sensitivity_analysis - what-if scenarios
-    export_ics          - calendar export
-    plot_night          - matplotlib plot with uncertainty bands
+  UserProfile, DRINK_PRESETS, DrinkType
+  TargetTrajectory, target_from_anchors
+  analyze_feasibility, FeasibilityReport
+  optimize_schedule
 """
 
-from biology import (
-    UserProfile,
-    SubjectBiology,
-    build_subject,
-    initial_food_buffer,
-)
-from drinks import DrinkType, DRINK_PRESETS, IntakeQueue
-from controller import generate_schedule
-from reporting import (
-    format_schedule,
-    risk_summary,
-    sensitivity_analysis,
-    export_ics,
-    time_in_zones,
-    time_to_threshold,
-)
-from plotting import plot_night
+from biology import UserProfile, build_subject, sample_subject_params, initial_food_buffer
+from drinks import DRINK_PRESETS, DrinkType
+from trajectories import TargetTrajectory, target_from_anchors
+from feasibility import analyze_feasibility, FeasibilityReport
+from optimizer import optimize_schedule
 
 __all__ = [
-    "UserProfile", "SubjectBiology", "build_subject", "initial_food_buffer",
-    "DrinkType", "DRINK_PRESETS", "IntakeQueue",
-    "generate_schedule",
-    "format_schedule", "risk_summary", "sensitivity_analysis",
-    "export_ics", "time_in_zones", "time_to_threshold",
-    "plot_night",
+    "UserProfile", "build_subject", "sample_subject_params", "initial_food_buffer",
+    "DRINK_PRESETS", "DrinkType",
+    "TargetTrajectory", "target_from_anchors",
+    "analyze_feasibility", "FeasibilityReport",
+    "optimize_schedule",
 ]

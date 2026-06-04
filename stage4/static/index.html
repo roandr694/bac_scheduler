@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>BAC Planner</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<header>
+  <h1>BAC Planner</h1>
+  <p class="subtitle">Configure your profile, night phases, drinks, and target curve. The optimizer turns that setup into a drinking schedule.</p>
+</header>
+
+<main class="app-shell">
+  <aside id="setup-panel" class="setup-panel">
+    <section class="setup-section">
+      <div class="section-header">
+        <h2>Setup</h2>
+        <div class="hint">All settings here feed the curve analysis and optimizer.</div>
+      </div>
+      <div id="account-panel"></div>
+      <div id="plan-panel"></div>
+      <div id="profile-panel"></div>
+      <div id="phases-panel"></div>
+      <div id="drinks-panel"></div>
+      <div id="constraints-panel"></div>
+    </section>
+  </aside>
+
+  <section id="workspace" class="workspace">
+    <div class="section-header">
+      <h2>Your intended BAC curve</h2>
+      <div class="hint">Drag circles up/down to change target BAC. Orange line = current target. Gold dashed line = suggested taper when available.</div>
+    </div>
+
+    <div id="curve-status" class="curve-status" style="display:none"></div>
+    <div id="terminal-analysis" class="analysis-panel"></div>
+
+    <svg id="editor" viewBox="0 0 1000 480" preserveAspectRatio="xMidYMid meet"></svg>
+    <div class="controls">
+      <button id="regenerate-btn" class="btn-secondary">Regenerate curve</button>
+      <button id="optimize-btn" class="btn-primary">Optimize schedule</button>
+    </div>
+    <div id="feasibility-info" class="info-box"></div>
+
+    <div id="results-section" style="display:none">
+      <div class="section-header results-header">
+        <h2>Optimized result</h2>
+        <div class="hint">Blue line = what the optimizer achieved. Shaded = p10-p90 uncertainty. Dashed orange = the exact target curve used.</div>
+      </div>
+      <svg id="result-plot" viewBox="0 0 1000 480" preserveAspectRatio="xMidYMid meet"></svg>
+
+      <div id="diagnostics" class="diagnostics"></div>
+
+      <div class="section-header"><h3>Drink schedule</h3></div>
+      <ol id="drink-list"></ol>
+    </div>
+  </section>
+</main>
+
+<div id="loading" class="loading" style="display:none">
+  <div class="loading-box">
+    <div class="spinner"></div>
+    <div id="loading-text">Optimizing... this may take a minute.</div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

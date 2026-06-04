@@ -1,0 +1,5 @@
+numpy
+cma
+matplotlib
+flask
+SQLAlchemy
