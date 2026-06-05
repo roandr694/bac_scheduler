@@ -569,14 +569,144 @@ This does not prescribe the final schedule. It gives the search a useful first
 guess: drink opportunities should be more likely near the parts of the curve
 where the user asks for higher BAC.
 
-## 16. Why the Optimized Curve May Not Match the Target
+## 16. Native iPhone Optimization Method
+
+The original computer/web implementation uses the Python backend and a CMA-ES
+optimizer. The native iPhone implementation keeps the same biology equations,
+drink encoding, target-curve objective, safety penalty, terminal-goal rules,
+and RK4 simulation model, but it does not run the Python optimizer on-device.
+
+The iPhone app uses a Swift optimizer designed for local execution:
+
+1. Build the same decision slots from the night timeline.
+2. Create several warm-start schedules from the drawn target curve.
+3. Search with a bounded diagonal evolution strategy.
+4. Score candidate schedules using common random Monte Carlo samples.
+5. Apply local refinements to drink/no-drink, drink type, amount, duration,
+   and coordinated slot moves.
+6. Re-score a shortlist with the selected quality preset's verification
+   ensemble.
+7. Display the final schedule and uncertainty bands from the verification
+   ensemble.
+
+```mermaid
+flowchart TB
+  A["Drawn target curve"] --> B["Warm-start candidate schedules"]
+  B --> C["Bounded diagonal evolution search"]
+  C --> D["Fast search ensemble"]
+  D --> E["Candidate archive"]
+  E --> F["Local slot refinements"]
+  F --> G["Verification shortlist"]
+  G --> H["Final on-device simulation"]
+  H --> I["Displayed schedule and bands"]
+```
+
+### 16.1 Why the Native Optimizer Is Different
+
+Python CMA-ES estimates a covariance structure across all decision dimensions.
+That is powerful, but it depends on a Python scientific stack and is not a
+natural fit for a self-contained SwiftUI app.
+
+The native method uses a diagonal search distribution instead. It adapts each
+decision dimension independently, then compensates for missing full covariance
+with targeted local moves. The most important local move is a coordinated slot
+shift: it can move a drink decision earlier or later while turning the old slot
+off. This matters because changing one slot at a time can get stuck in
+late-heavy schedules.
+
+Conceptually:
+
+$$ x_q = (\ell_q, d_q, g_q, r_q) $$
+
+The native search samples:
+
+$$ x_{q,k}^{\mathrm{new}} = \mathrm{clip}\left(\mu_{q,k} + \sigma_{q,k} \epsilon,\ l_{q,k},\ u_{q,k}\right) $$
+
+where:
+
+- $\mu_{q,k}$ is the current mean for one decision variable.
+- $\sigma_{q,k}$ is that variable's search width.
+- $\epsilon \sim \mathcal{N}(0,1)$.
+- $l_{q,k}$ and $u_{q,k}$ are the same bounds used by the schedule encoding.
+
+After scoring a population, the best candidates update the mean and search
+widths. This is closer to a bounded cross-entropy or diagonal CMA-style method
+than to full CMA-ES.
+
+### 16.2 Search Ensemble Versus Verification Ensemble
+
+The iPhone app separates candidate search from final reporting.
+
+During search, it uses a smaller fixed Monte Carlo ensemble. This keeps the
+app responsive while the optimizer evaluates many candidate schedules. After
+search, it verifies a shortlist using the selected quality preset and displays
+the final trajectory from that verification ensemble.
+
+Current native presets:
+
+| Preset | Slot size | Search samples | Verification samples | Iterations | Population | Practical meaning |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Quick | 20 min | 6 | 8 | 16 | 16 | Fast preview; useful for exploring settings. |
+| Standard | 15 min | 8 | 24 | 28 | 22 | Default balance for normal use. |
+| High | 15 min | 12 | 40 | 36 | 24 | Better target tracking and smoother uncertainty, slower. |
+
+These numbers are intentionally smaller than a workstation Python run. The
+tradeoff is local privacy and no server dependency versus less exhaustive
+global search.
+
+### 16.3 Differences From the Computer/Python Result
+
+The native and Python results should usually be close, but they are not expected
+to be identical.
+
+Reasons include:
+
+- The Python backend uses full CMA-ES; the iPhone app uses a diagonal bounded
+  evolution strategy plus local refinements.
+- Random number generators differ between Python/NumPy and Swift.
+- The iPhone app uses smaller Monte Carlo ensembles, especially in Quick and
+  Standard mode.
+- The iPhone search verifies a shortlist rather than running a larger backend
+  verification ensemble.
+- Floating-point and percentile calculations are implemented separately.
+- A mixed discrete search can have several schedules with similar fitness but
+  visibly different drink timing.
+
+Therefore, the correct expectation is behavioral parity, not bit-for-bit parity:
+same model, same objective, same constraints, but not necessarily the same exact
+schedule.
+
+### 16.4 Native Limitations
+
+The on-device method has practical limitations:
+
+- It does not prove global optimality. It searches a difficult mixed discrete
+  space and returns the best schedule found within the preset budget.
+- Quick mode can miss early-rise targets or choose a rougher schedule.
+- High mode is more reliable but can take noticeably longer on older iPhones.
+- Very dense timelines, many drink options, or many phases increase the search
+  dimension and make matching harder.
+- Smaller verification ensembles make uncertainty bands noisier than a large
+  desktop/backend run.
+- If the target curve asks for a physiologically implausible rise or a plateau
+  inconsistent with the available phases and drinks, no optimizer can make the
+  result follow it exactly.
+- Saved calculated results are snapshots. If the app's optimizer improves
+  later, old saved result graphs remain exactly as originally calculated until
+  the user builds a new plan.
+
+The iPhone app is therefore best understood as a local planning optimizer. It is
+private and self-contained, but it trades some exhaustive search power for
+on-device execution.
+
+## 17. Why the Optimized Curve May Not Match the Target
 
 A mismatch does not necessarily mean the search failed. It can mean the target
 is inconsistent with the constraints or phase structure.
 
 Common causes:
 
-### 16.1 The Target Rises Faster Than Absorption Allows
+### 17.1 The Target Rises Faster Than Absorption Allows
 
 Even a fast drink enters blood through absorption dynamics:
 
@@ -585,7 +715,7 @@ $$ \frac{dS_i}{dt} = u_i(t) - k_{a,i}^{\mathrm{eff}}S_i(t) $$
 If food is high, $k_{a,i}^{\mathrm{eff}}$ is smaller. The target may demand a
 rise before the physiology can deliver one.
 
-### 16.2 The Target Holds a Plateau Above Sustainable Metabolism
+### 17.2 The Target Holds a Plateau Above Sustainable Metabolism
 
 To hold a plateau at BAC $b$, incoming absorbed ethanol must roughly balance:
 
@@ -594,7 +724,7 @@ $$ E(10b) = V_{\max} \frac{10b}{K_m + 10b} $$
 If available drinks, phase timing, or safety constraints prevent that balance,
 the optimizer will undershoot.
 
-### 16.3 The P90 Safety Ceiling Overrides Median Tracking
+### 17.3 The P90 Safety Ceiling Overrides Median Tracking
 
 The objective can prefer a lower median if a closer median would cause:
 
@@ -603,7 +733,7 @@ $$ \max_t b_{90,s}(t) > b_{\max} $$
 The user sees this as the blue result line staying below the orange target.
 Mathematically, the optimizer is avoiding a large hard-penalty term.
 
-### 16.4 The Terminal Goal Conflicts With the Drawn Curve
+### 17.4 The Terminal Goal Conflicts With the Drawn Curve
 
 If a final target is enforced, a high late-night target can be impossible:
 
@@ -612,19 +742,19 @@ $$ \tau(b^\star(T_A) \to b_T) > T_E - T_A $$
 The improved decision rule is to make this visible and advisory unless the
 curve itself includes the taper.
 
-### 16.5 Phase Menus Restrict the Control Set
+### 17.5 Phase Menus Restrict the Control Set
 
 The optimizer can only choose drinks allowed in a phase. A curve may be
 achievable with fast drinks but not with slow drinks, or achievable with
 continuous sipping but not discrete full servings.
 
-### 16.6 No-Overlap and Duration Rules Limit Density
+### 17.6 No-Overlap and Duration Rules Limit Density
 
 A candidate drink can be skipped if it overlaps an existing drink. This prevents
 unrealistic simultaneous consumption but also limits how quickly the optimizer
 can add ethanol.
 
-## 17. Decision Philosophy
+## 18. Decision Philosophy
 
 The planner uses several deliberate decision rules.
 
@@ -653,7 +783,7 @@ likely achievable before waiting for a stochastic optimizer.
 Drink-count and smoothness penalties are regularizers. They shape tie-breaks;
 they are not the main objective.
 
-## 18. Reading the Diagnostics
+## 19. Reading the Diagnostics
 
 | Diagnostic | Mathematical interpretation |
 | --- | --- |
@@ -665,7 +795,7 @@ they are not the main objective.
 | Terminal violation | Quadratic hinge penalty from $b_{90,s}(T) > b_T$ |
 | Safety status | Whether $\max_t b_{90,s}(t) \le b_{\max}$ |
 
-## 19. Conceptual Summary
+## 20. Conceptual Summary
 
 The planner is best understood as a constrained stochastic optimal-control
 problem:

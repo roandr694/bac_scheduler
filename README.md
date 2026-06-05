@@ -49,6 +49,22 @@ against the simulated BAC median and p10-p90 band.
 
 See [stage4/README.md](stage4/README.md) for details.
 
+## Native iPhone app
+
+The separate native project lives in `bac_planner_native/` and is named
+**NightCurve**. It keeps the original web project intact, removes login and
+network dependencies, and runs calculations fully on the iPhone.
+
+The native app uses the same pharmacokinetic model and objective, but it does
+not run the Python CMA-ES optimizer. It uses an on-device Swift optimizer with
+bounded diagonal evolution search, local schedule refinements, and a separate
+verification ensemble. Results should be behaviorally close to the Python
+backend, but not identical.
+
+See [bac_planner_native/README.md](bac_planner_native/README.md) for app setup
+and [docs/math_algorithms_and_decision_model.md](docs/math_algorithms_and_decision_model.md)
+for the math-level comparison and limitations.
+
 ## Using the engine directly
 
 ```python
