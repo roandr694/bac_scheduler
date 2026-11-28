@@ -1,95 +1,17 @@
-# NightCurve Native
+# NightCurve for iPhone
 
-This folder is a separate native iPhone project. It keeps the original web
-project intact.
+Open `ios/BACPlanner/BACPlanner.xcodeproj`, select the **BACPlanner** scheme, then run on an iPhone or simulator. Run the **NightCurveTests** test target from Xcode to verify the native calculations.
 
-## Structure
+**Plan** lets you draw and calculate a target curve. **Setup** controls the profile, phases, drink menus, quality and boundaries. **Library** stores editable plans and calculated snapshots. Editing inputs marks an existing result out of date. Build the plan again to calculate with the current engine.
 
-```text
-bac_planner_native/
-  backend/          Copied Python backend kept as a math/reference copy
-  brand/            Source logo/icon artwork
-  ios/BACPlanner/   Offline SwiftUI iPhone app
-```
+The app runs offline. The browser server and desktop CLI compile the same `Models.swift` and `NightCurveEngine.swift` files. Each platform stores its own library. The input needed to reproduce a calculation is the result's `snapshot`.
 
-## Run The App
+| Preset | Slot size | Search samples | Final samples | Maximum iterations | Population | Refinement leaders |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quick | 15 min | 24 | 48 | 18 | 20 | 3 |
+| Standard | 15 min | 30 | 72 | 28 | 24 | 4 |
+| High | 15 min | 36 | 96 | 30 | 28 | 5 |
 
-1. Open `ios/BACPlanner/BACPlanner.xcodeproj` in Xcode.
-2. Select the `BACPlanner` app scheme.
-3. Run on an iPhone Simulator or a physical iPhone.
+The optimizer searches from several initial schedules, refines promising candidates and enforces the modeled constraints on its final ensemble. Higher quality spends more computation. Search quality depends on the target and available drinks.
 
-The iOS app does not need the Flask backend. Calculations run on-device and
-saved plans/results are written to local app storage.
-
-## What Changed
-
-- Product name: `NightCurve`.
-- Tabs: `Plan`, `Setup`, and `Library`.
-- No login, account, backend URL, or network permission.
-- Native Swift calculation engine for biology, simulation, feasibility, and optimization.
-- Local saved editable plans and read-only calculated results.
-- Previously calculated results remain visible after edits and are marked out of date until `Build Plan` runs again.
-- Nightlife-style app icon and in-app logo assets are in the asset catalog.
-
-## On-Device Calculation Differences
-
-NightCurve uses the same core planning model as the Python/web version:
-
-- Watson/Widmark biology conversion.
-- Meal and first-pass modifiers.
-- One stomach compartment per drink event.
-- RK4 BAC simulation.
-- Monte Carlo p10/p50/p90 trajectories.
-- Target-curve tracking on median BAC.
-- BAC upper-limit penalty on p90.
-- Visible after-night taper rules.
-
-The iPhone app does not run Python CMA-ES. It uses a Swift optimizer built for
-local execution:
-
-- A bounded diagonal evolution search instead of full CMA-ES covariance search.
-- Warm-start candidates derived from the drawn curve.
-- A smaller common-random search ensemble for speed.
-- Slot-level local refinements for drink/no-drink, drink choice, amount,
-  duration, and coordinated timing moves.
-- Final candidate selection using the selected quality preset's verification
-  ensemble.
-
-Because of this, iPhone and computer results should be close but not identical.
-They use the same model and objective, but different optimizers, random number
-generators, sample counts, and floating-point implementations.
-
-## Quality Presets
-
-| Preset | Slot size | Search samples | Verification samples | Iterations | Population | Use |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Quick | 20 min | 6 | 8 | 16 | 16 | Fast preview while changing settings. |
-| Standard | 15 min | 8 | 24 | 28 | 22 | Default balance for normal use. |
-| High | 15 min | 12 | 40 | 36 | 24 | Better target tracking, slower. |
-
-The displayed result is always generated from the verification ensemble. Search
-samples are only used internally while evaluating candidate schedules.
-
-## Limitations
-
-- On-device optimization does not prove a global optimum. It searches a mixed
-  discrete/continuous schedule space within the chosen preset budget.
-- Quick mode can be rough and may miss difficult early-rise or long-plateau
-  targets.
-- High mode tracks better but can take noticeably longer on older iPhones.
-- More phases and larger drink menus increase the search dimension.
-- Uncertainty bands are noisier than a large desktop/backend verification run,
-  especially in Quick mode.
-- If the target curve is physiologically or structurally infeasible, the result
-  still cannot follow it exactly.
-- Saved calculated results are snapshots. Loading an old result shows the graph
-  exactly as it was calculated, even if the optimizer improves later.
-
-## Notes
-
-The copied Python backend remains in `backend/` as a reference and deployment
-artifact for the earlier web version. The native app target does not reference
-or call it.
-
-For deeper math details and the native optimizer comparison, see
-`../docs/math_algorithms_and_decision_model.md`.
+The active icon and logo live in the app's asset catalog. The 1024 px icon also serves as the source artwork. See the [computer setup](../README.md) and [decision model](../docs/math_algorithms_and_decision_model.md).

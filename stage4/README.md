@@ -6,7 +6,8 @@ and target BAC curves, then having the optimizer find a matching drink schedule.
 ## Requirements
 
 ```
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+make engine
 ```
 
 The backend uses Flask, SQLite, SQLAlchemy, and Werkzeug password hashing. The
@@ -22,10 +23,7 @@ python stage4/app.py
 
 Then open **http://localhost:5000** in your browser.
 
-> **Note:** The engine modules use absolute imports (`from biology import …`).
-> `app.py` puts the project root on `sys.path` itself, so running it as a
-> plain script works regardless of the current directory. Don't run it via
-> `python -m …` package machinery.
+Use Swift 6 and Make, or run the prebuilt engine in the [root Docker setup](../README.md#docker).
 
 ## What the app stores
 
@@ -34,7 +32,7 @@ The app stores local data in `bac_scheduler.sqlite3`:
 - Accounts with local username/password login
 - Reusable biology and meal profiles
 - Custom drink definitions
-- Saved night plans with constraints, terminal goal, anchors, and phases
+- Saved night plans with a profile snapshot, quality, constraints, terminal goal, anchors and phases
 - Ordered plan phases with duration, mode, style, and drink menu
 
 On first account creation, the backend creates one default profile and one
@@ -61,12 +59,11 @@ post-night window:
 - **Lower After Night** analyzes a taper toward 0.05%.
 - **Very Low Later** analyzes a longer taper toward 0.02%.
 
-The taper goals are advisory until you click **Use suggested curve**. This
+A taper becomes enforced when the submitted curve reaches the selected terminal target within the configured tolerance. **Use suggested curve** applies the proposed anchors. This
 keeps the drawn curve as the primary objective and prevents a hidden terminal
 constraint from silently pulling the optimized result away from your intent.
 
-**On optimize** the backend runs CMA-ES against your curve. Takes ~60
-seconds. The result panel shows:
+**On optimize** the backend runs the shared NightCurve engine at the selected quality. The result panel shows:
 
 - Actual simulated BAC (median + p10-p90 uncertainty band)
 - Your target curve overlaid as a dashed line
@@ -79,7 +76,7 @@ seconds. The result panel shows:
 stage4/
   app.py            Flask API, validation, planner-to-optimizer adapter
   store.py          SQLAlchemy models and SQLite session helpers
-  __init__.py       (empty)
+  engine.py         Browser/native JSON conversion
   README.md         this file
   static/
     index.html      page layout
@@ -91,9 +88,7 @@ stage4/
 
 - **Local accounts only.** This is not production auth: no email verification,
   password reset, rate limiting, or deployment hardening.
-- **No live-preview mode** — you sculpt, click optimize, wait ~1 minute,
-  then see the result. Adding a faster N=15 preview mode on anchor
-  release is a future improvement.
+- **Calculation is explicit.** Edit the curve and click Optimize to see a new result.
 - **Anchor times are fixed.** You can only drag BAC (vertical), not time
   (horizontal). Anchor positions come from the phase structure and regenerated
   curve defaults.

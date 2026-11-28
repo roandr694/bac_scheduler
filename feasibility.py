@@ -17,9 +17,13 @@ Key quantities:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Dict, List
 
-from biology import SubjectBiology
+if __package__:
+    from .biology import SubjectBiology
+else:
+    from biology import SubjectBiology
 
 
 # ---------------------------------------------------------------------------
@@ -48,23 +52,14 @@ def time_to_threshold(
     bac_target: float,
     dt: float = 1.0 / 60.0,
 ) -> float:
-    """
-    How long does it take BAC to decay from bac_start to bac_target?
-    Uses Michaelis-Menten explicitly (no linearization).
-    Returns hours. Returns inf if bac_start <= bac_target.
-    """
-    if bac_start <= bac_target + 1e-9:
+    """Exact no-intake decay time in hours. dt is retained for API compatibility."""
+    if bac_start <= bac_target:
         return 0.0
-    bac = bac_start
-    t = 0.0
-    max_iters = int(48.0 / dt)  # cap at 48 hours
-    for _ in range(max_iters):
-        rate = elimination_rate_bac_per_hr(subject, bac)
-        bac -= rate * dt
-        t += dt
-        if bac <= bac_target:
-            return t
-    return float("inf")
+    if bac_target <= 0:
+        return math.inf
+    return subject.Vd_L / subject.Vmax_g_per_hr * (
+        10 * (bac_start - bac_target) + subject.Km_g_per_L * math.log(bac_start / bac_target)
+    )
 
 
 def max_sustainable_plateau(
@@ -213,6 +208,8 @@ def analyze_feasibility(
 
     est_budget = estimate_max_grams(subject, total_dur, target_bac) / 14.0
 
+    max_plateau = min(max_plateau, safety_ceiling) if total_dur else 0.0
+    max_peak = min(max_peak, safety_ceiling) if total_dur else 0.0
     is_plateau = target_bac <= max_plateau + 1e-6
     is_peak = target_bac <= max_peak + 1e-6
 
@@ -234,8 +231,6 @@ def analyze_feasibility(
         info.append(
             f"Target BAC {target_bac:.3f}% is reachable as a peak but not "
             f"as a plateau. Max sustainable plateau is {max_plateau:.3f}%. "
-            f"The 'steady' preset will be forced to undershoot; "
-            f"'minimum_drinks' or 'gentle_arc' can hit target_bac as a peak."
         )
 
     if decay_time > terminal_window_hr:

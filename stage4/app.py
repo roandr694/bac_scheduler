@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import os
 import sys
-import traceback
+import secrets
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
 from flask import Flask, jsonify, request, send_from_directory, session
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -29,17 +29,16 @@ from biology import (  # noqa: E402
     MEAL_SIZE_BUFFER,
     TOLERANCE_VMAX_MULT,
     UserProfile,
-    build_subject,
 )
 from drinks import DRINK_PRESETS, DrinkType  # noqa: E402
-from feasibility import analyze_feasibility, time_to_threshold  # noqa: E402
-from optimizer import optimize_schedule  # noqa: E402
-from trajectories import target_from_anchors  # noqa: E402
+from planner import run_planner
+from stage4.engine import snapshot, analysis_response, optimize_response
 from stage4.store import (  # noqa: E402
     CustomDrink,
     Phase,
     Plan,
     Profile,
+    PlanInputs,
     SessionLocal,
     User,
     db_session,
@@ -55,7 +54,7 @@ app = Flask(
     static_folder=os.path.join(THIS_DIR, "static"),
     static_url_path="",
 )
-app.secret_key = os.environ.get("BAC_SCHEDULER_SECRET", "local-dev-secret-change-me")
+app.secret_key = os.environ.get("BAC_SCHEDULER_SECRET") or secrets.token_hex(32)
 
 
 # ---------------------------------------------------------------------------
@@ -136,7 +135,6 @@ TERMINAL_GOALS: Dict[str, Dict[str, Any]] = {
 
 PHASE_MODES = ("continuous", "zero", "discrete")
 PHASE_STYLES = ("sprinter", "marathoner")
-SUGGESTION_TOLERANCE = 0.002
 
 
 init_db()
@@ -259,10 +257,6 @@ def _custom_drinks_response(user: Optional[User]) -> List[Dict[str, Any]]:
     return [d.to_dict() for d in user.custom_drinks]
 
 
-def _all_drink_refs(db, user: Optional[User]) -> List[str]:
-    return list(_drink_catalog(db, user).keys())
-
-
 def _clone_anchor(anchor: Dict[str, Any]) -> Dict[str, Any]:
     out = {"t": float(anchor["t"]), "bac": float(anchor["bac"])}
     if "label" in anchor:
@@ -274,15 +268,6 @@ def _clone_anchor(anchor: Dict[str, Any]) -> Dict[str, Any]:
 
 def _sorted_anchors(anchors: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return sorted((_clone_anchor(a) for a in anchors), key=lambda a: a["t"])
-
-
-def _bac_at(anchors: List[Dict[str, Any]], t_query: float) -> float:
-    ordered = _sorted_anchors(anchors)
-    if not ordered:
-        return 0.0
-    times = np.array([a["t"] for a in ordered], dtype=float)
-    bacs = np.array([a["bac"] for a in ordered], dtype=float)
-    return float(np.interp(float(t_query), times, bacs))
 
 
 def _dedupe_anchors(anchors: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -302,6 +287,9 @@ def _validate_profile_payload(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], 
     profile_payload = {**DEFAULT_PROFILE, **(payload or {})}
     for key in ("weight_kg", "height_cm", "age_years", "hours_since_meal"):
         profile_payload[key] = float(profile_payload[key])
+    if not (35 <= profile_payload["weight_kg"] <= 220 and 120 <= profile_payload["height_cm"] <= 230
+            and 18 <= profile_payload["age_years"] <= 100 and 0 <= profile_payload["hours_since_meal"] <= 12):
+        raise ValueError("Check weight (35–220 kg), height (120–230 cm), age (18–100) and hours since meal (0–12).")
     profile = UserProfile(**profile_payload)
     return profile_payload, profile
 
@@ -311,11 +299,11 @@ def _validate_constraints(payload: Optional[Dict[str, Any]]) -> Dict[str, float]
     out["safety_ceiling"] = float(out["safety_ceiling"])
     out["passive_window_hr"] = float(out["passive_window_hr"])
     out["max_terminal_window_hr"] = float(out["max_terminal_window_hr"])
-    if out["safety_ceiling"] <= 0 or out["safety_ceiling"] > 0.30:
+    if not 0.01 <= out["safety_ceiling"] <= 0.30:
         raise ValueError("Safety ceiling must be between 0.01% and 0.30%.")
-    if out["passive_window_hr"] < 0.5 or out["passive_window_hr"] > 8:
+    if not 0.5 <= out["passive_window_hr"] <= 8:
         raise ValueError("Passive window must be between 0.5 and 8 hours.")
-    if out["max_terminal_window_hr"] < out["passive_window_hr"] or out["max_terminal_window_hr"] > 16:
+    if not out["passive_window_hr"] <= out["max_terminal_window_hr"] <= 16:
         raise ValueError("Maximum terminal window must be at least the passive window and no more than 16 hours.")
     return out
 
@@ -332,15 +320,15 @@ def _validate_custom_drink_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         "carbonation_factor": float(payload.get("carbonation_factor", 1.0)),
         "natural_sip_min": float(payload.get("natural_sip_min", 30.0)),
     }
-    if out["abv"] <= 0 or out["abv"] > 0.95:
+    if not 0 < out["abv"] <= 0.95:
         raise ValueError("ABV must be between 0 and 0.95.")
-    if out["volume_ml"] <= 0 or out["volume_ml"] > 2000:
+    if not 0 < out["volume_ml"] <= 2000:
         raise ValueError("Volume must be between 1 and 2000 ml.")
-    if out["ka_base_hr"] <= 0 or out["ka_base_hr"] > 10:
+    if not 0 < out["ka_base_hr"] <= 10:
         raise ValueError("Absorption rate must be between 0 and 10 h^-1.")
-    if out["carbonation_factor"] <= 0 or out["carbonation_factor"] > 3:
+    if not 0 < out["carbonation_factor"] <= 3:
         raise ValueError("Carbonation factor must be between 0 and 3.")
-    if out["natural_sip_min"] <= 0 or out["natural_sip_min"] > 240:
+    if not 0 < out["natural_sip_min"] <= 240:
         raise ValueError("Sip time must be between 0 and 240 minutes.")
     return out
 
@@ -348,13 +336,12 @@ def _validate_custom_drink_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 def _validate_phase_payloads(
     phases_payload: Optional[List[Dict[str, Any]]],
     drink_catalog: Dict[str, DrinkType],
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    raw_phases = phases_payload or DEFAULT_PHASES
+) -> List[Dict[str, Any]]:
+    raw_phases = DEFAULT_PHASES if phases_payload is None else phases_payload
     if not isinstance(raw_phases, list) or not raw_phases:
         raise ValueError("At least one phase is required.")
 
     sanitized: List[Dict[str, Any]] = []
-    itinerary: List[Dict[str, Any]] = []
 
     for idx, raw in enumerate(raw_phases):
         if not isinstance(raw, dict):
@@ -363,21 +350,19 @@ def _validate_phase_payloads(
         duration = float(raw.get("duration", 0))
         mode = raw.get("mode", "zero")
         style = raw.get("style") or None
-        if duration <= 0 or duration > 12:
+        if not 0 < duration <= 12:
             raise ValueError(f"{name}: duration must be between 0 and 12 hours.")
         if mode not in PHASE_MODES:
             raise ValueError(f"{name}: unsupported phase mode {mode!r}.")
         if style is not None and style not in PHASE_STYLES:
             raise ValueError(f"{name}: unsupported drinking style {style!r}.")
 
-        raw_menu = raw.get("menu") or []
+        raw_menu = raw.get("menu", list(drink_catalog))
         if isinstance(raw_menu, str) or not isinstance(raw_menu, list):
             raise ValueError(f"{name}: drink menu must be a list.")
         menu_refs = list(raw_menu)
         if mode == "zero":
             menu_refs = []
-        elif not menu_refs:
-            menu_refs = list(drink_catalog.keys())
 
         missing = [ref for ref in menu_refs if ref not in drink_catalog]
         if missing:
@@ -392,16 +377,8 @@ def _validate_phase_payloads(
             "style": style,
             "menu": menu_refs,
         }
-        opt_phase = {
-            "name": name,
-            "duration": duration,
-            "mode": mode,
-            "style": style,
-            "menu": [drink_catalog[ref] for ref in menu_refs],
-        }
         sanitized.append(clean_phase)
-        itinerary.append(opt_phase)
-    return sanitized, itinerary
+    return sanitized
 
 
 def _validate_anchors(payload: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
@@ -415,231 +392,25 @@ def _validate_anchors(payload: Optional[List[Dict[str, Any]]]) -> List[Dict[str,
         if "t" not in anchor or "bac" not in anchor:
             raise ValueError(f"Anchor {idx + 1} must include t and bac.")
         clean = _clone_anchor(anchor)
-        if clean["t"] < 0:
-            raise ValueError("Anchor times cannot be negative.")
-        if clean["bac"] < 0:
-            raise ValueError("Anchor BAC cannot be negative.")
+        if not all(math.isfinite(clean[k]) and clean[k] >= 0 for k in ("t", "bac", "weight") if k in clean):
+            raise ValueError("Anchor values must be finite and nonnegative.")
         out.append(clean)
     return _dedupe_anchors(out)
 
 
-def _default_anchors(
-    phases: List[Dict[str, Any]],
-    passive_window_hr: float,
-    peak_bac: float,
-    final_bac: float,
-) -> List[Dict[str, float]]:
-    total_active = sum(p["duration"] for p in phases if p.get("mode", "zero") != "zero")
-    if total_active <= 0:
-        total_active = 1.0
-
-    def arc(frac: float) -> float:
-        frac = min(max(frac, 0.0), 1.0)
-        if frac < 0.5:
-            return peak_bac * (0.2 + 0.8 * (frac / 0.5))
-        return peak_bac * (1.0 - 0.3 * ((frac - 0.5) / 0.5))
-
-    anchors = [{"t": 0.0, "bac": 0.0, "label": "start"}]
-    t = 0.0
-    active_elapsed = 0.0
-    for phase in phases:
-        dur = float(phase["duration"])
-        mode = phase.get("mode", "zero")
-        if t > 0.01:
-            anchors.append({
-                "t": t,
-                "bac": arc(active_elapsed / total_active),
-                "label": f"{phase['name']} start",
-            })
-        if mode != "zero" and dur > 0.75:
-            anchors.append({
-                "t": t + dur / 2.0,
-                "bac": arc((active_elapsed + dur / 2.0) / total_active),
-                "label": f"{phase['name']} mid",
-            })
-        t += dur
-        if mode != "zero":
-            active_elapsed += dur
-
-    anchors.append({"t": t, "bac": max(final_bac, 0.5 * peak_bac), "label": "night end"})
-    anchors.append({"t": t + passive_window_hr, "bac": final_bac, "label": "passive end"})
-    return _dedupe_anchors(anchors)
+def _regenerate_anchors(profile, phases, constraints):
+    return run_planner(snapshot(profile, phases, constraints), "regenerate")
 
 
-def _regenerate_anchors(profile: UserProfile, phases: List[Dict[str, Any]], constraints: Dict[str, float]) -> List[Dict[str, Any]]:
-    subject = build_subject(profile)
-    report = analyze_feasibility(
-        subject,
-        target_bac=0.06,
-        itinerary=phases,
-        terminal_target=0.05,
-        terminal_window_hr=constraints["passive_window_hr"],
-        safety_ceiling=constraints["safety_ceiling"],
-    )
-    peak_bac = min(0.06, max(0.03, report.max_plateau * 0.9))
-    return _default_anchors(
-        phases,
-        constraints["passive_window_hr"],
-        peak_bac=peak_bac,
-        final_bac=max(0.02, peak_bac * 0.5),
-    )
-
-
-def _suggested_taper_anchors(
-    anchors: List[Dict[str, Any]],
-    active_end_hr: float,
-    effective_t_end_hr: float,
-    terminal_target: float,
-    safety_ceiling: float,
-) -> List[Dict[str, Any]]:
-    active_bac = min(_bac_at(anchors, active_end_hr), safety_ceiling * 0.95)
-    kept: List[Dict[str, Any]] = []
-    active_anchor_added = False
-    for anchor in _sorted_anchors(anchors):
-        if anchor["t"] < active_end_hr - 1e-6:
-            kept.append(anchor)
-        elif abs(anchor["t"] - active_end_hr) <= 1e-6:
-            anchor["bac"] = active_bac
-            anchor.setdefault("label", "night end")
-            kept.append(anchor)
-            active_anchor_added = True
-
-    if not active_anchor_added:
-        kept.append({"t": active_end_hr, "bac": active_bac, "label": "night end"})
-
-    kept.append({"t": effective_t_end_hr, "bac": terminal_target, "label": "suggested taper"})
-    return _dedupe_anchors(kept)
-
-
-def _build_terminal_analysis(
-    profile: UserProfile,
-    phases: List[Dict[str, Any]],
-    constraints: Dict[str, float],
-    anchors: List[Dict[str, Any]],
-    goal_key: Optional[str],
-) -> Dict[str, Any]:
-    goal_key = _normalized_goal_key(goal_key)
-    goal = TERMINAL_GOALS[goal_key]
-    subject = build_subject(profile)
-
-    safety_ceiling = constraints["safety_ceiling"]
-    passive_window_hr = constraints["passive_window_hr"]
-    max_terminal_window_hr = constraints["max_terminal_window_hr"]
-    active_end_hr = _total_duration(phases)
-    terminal_target = goal["target"]
-    max_drawn_bac = max((float(a["bac"]) for a in anchors), default=0.0)
-    active_end_bac = _bac_at(anchors, active_end_hr)
-    warnings: List[str] = []
-    suggested_anchors = None
-    estimated_decay_hr = None
-
-    if terminal_target is None:
-        terminal_window_hr = passive_window_hr
-        effective_t_end_hr = active_end_hr + terminal_window_hr
-        current_bac_at_effective_end = _bac_at(anchors, effective_t_end_hr)
-        feasibility = {
-            "max_drawn_bac": max_drawn_bac,
-            "current_bac_at_active_end": active_end_bac,
-            "current_bac_at_effective_end": current_bac_at_effective_end,
-            "max_plateau": None,
-            "max_peak": None,
-            "drinks_budget": None,
-        }
-        terminal_enforced_if_optimized = False
-    else:
-        estimated_decay_hr = time_to_threshold(subject, active_end_bac, terminal_target)
-        needed_window = estimated_decay_hr + 0.5 if estimated_decay_hr > 0 else passive_window_hr
-        terminal_window_hr = max(passive_window_hr, min(max_terminal_window_hr, needed_window))
-        effective_t_end_hr = active_end_hr + terminal_window_hr
-        current_bac_at_effective_end = _bac_at(anchors, effective_t_end_hr)
-
-        if needed_window > max_terminal_window_hr:
-            warnings.append(
-                "The selected goal appears to need more post-night time than this view shows, "
-                "so the suggested taper uses the maximum planning window."
-            )
-
-        if current_bac_at_effective_end > terminal_target + SUGGESTION_TOLERANCE:
-            warnings.append(
-                "Your curve asks to stay higher than this goal allows by the end of the "
-                "shown window. The optimizer can still follow your curve, or you can use "
-                "the suggested taper."
-            )
-            suggested_anchors = _suggested_taper_anchors(
-                anchors,
-                active_end_hr,
-                effective_t_end_hr,
-                terminal_target,
-                safety_ceiling,
-            )
-
-        terminal_enforced_if_optimized = (
-            current_bac_at_effective_end <= terminal_target + SUGGESTION_TOLERANCE
-        )
-        report = analyze_feasibility(
-            subject,
-            target_bac=min(max_drawn_bac, safety_ceiling),
-            itinerary=phases,
-            terminal_target=terminal_target,
-            terminal_window_hr=terminal_window_hr,
-            safety_ceiling=safety_ceiling,
-        )
-        feasibility = {
-            "max_drawn_bac": max_drawn_bac,
-            "current_bac_at_active_end": active_end_bac,
-            "current_bac_at_effective_end": current_bac_at_effective_end,
-            "max_plateau": report.max_plateau,
-            "max_peak": report.max_peak,
-            "drinks_budget": report.estimated_max_std_drinks,
-        }
-
-    return {
-        "terminal_goal": goal_key,
-        "terminal_goal_label": goal["label"],
-        "terminal_goal_description": goal["description"],
-        "terminal_goal_analysis_text": goal["analysis_text"],
-        "terminal_target": terminal_target,
-        "terminal_window_hr": terminal_window_hr,
-        "effective_t_end_hr": effective_t_end_hr,
-        "active_end_hr": active_end_hr,
-        "estimated_decay_hr": estimated_decay_hr,
-        "terminal_enforced_if_optimized": terminal_enforced_if_optimized,
-        "feasibility": feasibility,
-        "warnings": warnings,
-        "suggested_anchors": suggested_anchors,
-    }
-
-
-def _planner_context(data: Dict[str, Any], db, user: Optional[User]) -> Dict[str, Any]:
-    profile_payload, profile = _validate_profile_payload(data.get("profile") or DEFAULT_PROFILE)
+def _planner_context(data, db, user):
+    _, profile = _validate_profile_payload(data.get("profile") or DEFAULT_PROFILE)
     constraints = _validate_constraints(data.get("constraints"))
-    catalog = _drink_catalog(db, user)
-    phases_payload = data.get("phases") or data.get("itinerary") or DEFAULT_PHASES
-    phases, itinerary = _validate_phase_payloads(phases_payload, catalog)
+    phases = _validate_phase_payloads(data.get("phases", data.get("itinerary")), _drink_catalog(db, user))
     anchors = _validate_anchors(data.get("anchors"))
-    terminal_goal = _normalized_goal_key(data.get("terminal_goal", DEFAULT_TERMINAL_GOAL))
-    return {
-        "profile_payload": profile_payload,
-        "profile": profile,
-        "constraints": constraints,
-        "phases": phases,
-        "itinerary": itinerary,
-        "anchors": anchors,
-        "terminal_goal": terminal_goal,
-        "catalog": catalog,
-    }
-
-
-def _default_plan_payload(profile: UserProfile, phases: List[Dict[str, Any]], constraints: Dict[str, float]) -> Dict[str, Any]:
-    anchors = _regenerate_anchors(profile, phases, constraints)
-    return {
-        "name": "Default Night",
-        "profile": DEFAULT_PROFILE,
-        "constraints": constraints,
-        "terminal_goal": DEFAULT_TERMINAL_GOAL,
-        "anchors": anchors,
-        "phases": phases,
-    }
+    goal = _normalized_goal_key(data.get("terminal_goal"))
+    plan = snapshot(profile, phases, constraints, anchors, goal, _custom_drinks_response(user),
+                    data.get("quality", "standard"))
+    return plan, TERMINAL_GOALS[goal]
 
 
 def _serialize_plan_state(
@@ -664,6 +435,7 @@ def _serialize_plan_state(
         if profile_obj:
             profile_payload = profile_obj.to_profile_payload()
             active_profile_id = profile_obj.id
+        profile_payload = plan_dict["profile"] or profile_payload
         phases = plan_dict["phases"] or DEFAULT_PHASES
         constraints = {**DEFAULT_CONSTRAINTS, **plan_dict["constraints"]}
         terminal_goal = plan_dict["terminal_goal"]
@@ -678,6 +450,7 @@ def _serialize_plan_state(
         "profiles": profiles,
         "plans": plans,
         "custom_drinks": custom_drinks,
+        "quality": plan_dict["quality"] if active_plan else "standard",
         "active_plan_id": active_plan_id,
         "active_profile_id": active_profile_id,
         "profile": profile_payload,
@@ -760,13 +533,24 @@ def _custom_drink_for_user(db, user: User, drink_id: int) -> CustomDrink:
 
 def _write_plan_from_payload(db, user: User, plan: Plan, payload: Dict[str, Any]) -> Plan:
     catalog = _drink_catalog(db, user)
-    phases, _ = _validate_phase_payloads(payload.get("phases") or payload.get("itinerary"), catalog)
+    phases = _validate_phase_payloads(payload.get("phases", payload.get("itinerary")), catalog)
     constraints = _validate_constraints(payload.get("constraints"))
     anchors = _validate_anchors(payload.get("anchors"))
     profile_id = payload.get("profile_id") or plan.profile_id
     if profile_id is not None:
         _profile_for_user(db, user, int(profile_id))
+        if plan.profile_id != int(profile_id) and plan.inputs and "profile" not in payload:
+            plan.inputs.profile_json = None
         plan.profile_id = int(profile_id)
+    inputs = plan.inputs or PlanInputs()
+    if "profile" in payload:
+        profile_payload, _ = _validate_profile_payload(payload["profile"])
+        inputs.profile_json = dumps_json(profile_payload)
+    quality = payload.get("quality", inputs.quality or "standard")
+    if quality not in {"quick", "standard", "high"}:
+        raise ValueError("Choose quick, standard or high quality.")
+    inputs.quality = quality
+    plan.inputs = inputs
     plan.name = str(payload.get("name") or plan.name or "Saved Plan").strip()[:120]
     if not plan.name:
         raise ValueError("Plan name is required.")
@@ -825,7 +609,7 @@ def api_register():
         return api_error("That username is already taken.")
     except Exception as e:
         db.rollback()
-        traceback.print_exc()
+        app.logger.exception("Could not create account")
         return api_error(str(e), 500)
 
 
@@ -951,6 +735,8 @@ def api_drink_detail(drink_id: int):
         user = _require_user(db)
         drink = _custom_drink_for_user(db, user, drink_id)
         if request.method == "DELETE":
+            if any(drink.ref in loads_json(phase.menu_json, []) for plan in user.plans for phase in plan.phases):
+                return api_error("Remove this drink from saved plans before deleting it.", 409)
             db.delete(drink)
             db.commit()
             return jsonify({"ok": True})
@@ -1047,7 +833,7 @@ def api_regenerate():
         profile_payload, profile = _validate_profile_payload(data.get("profile", DEFAULT_PROFILE))
         constraints = _validate_constraints(data.get("constraints"))
         catalog = _drink_catalog(db, user)
-        phases, _ = _validate_phase_payloads(data.get("phases") or data.get("itinerary"), catalog)
+        phases = _validate_phase_payloads(data.get("phases", data.get("itinerary")), catalog)
         anchors = _regenerate_anchors(profile, phases, constraints)
         return jsonify({
             "profile": profile_payload,
@@ -1068,111 +854,23 @@ def api_analyze():
         db = db_session()
         data = request.get_json(silent=True) or {}
         user = _current_user(db)
-        ctx = _planner_context(data, db, user)
-        return jsonify(_build_terminal_analysis(
-            ctx["profile"],
-            ctx["phases"],
-            ctx["constraints"],
-            ctx["anchors"],
-            ctx["terminal_goal"],
-        ))
-    except ValueError as e:
-        return api_error(str(e), 400)
-    except Exception as e:
-        traceback.print_exc()
-        return api_error(str(e), 400)
+        plan, goal = _planner_context(data, db, user)
+        return jsonify(analysis_response(run_planner(plan, "analyze"), goal))
+    except (TypeError, ValueError) as exc:
+        return api_error(str(exc))
 
 
 @app.route("/api/optimize", methods=["POST"])
 def api_optimize():
+    db = db_session()
+    data = request.get_json(silent=True) or {}
     try:
-        db = db_session()
-        data = request.get_json(silent=True) or {}
-        user = _current_user(db)
-        ctx = _planner_context(data, db, user)
-
-        analysis = _build_terminal_analysis(
-            ctx["profile"],
-            ctx["phases"],
-            ctx["constraints"],
-            ctx["anchors"],
-            ctx["terminal_goal"],
-        )
-
-        bac_cap = ctx["constraints"]["safety_ceiling"] * 0.95
-        target = target_from_anchors(ctx["anchors"], bac_cap=bac_cap)
-        was_clamped = any(a["bac"] > bac_cap for a in ctx["anchors"])
-
-        terminal_enforced = bool(analysis["terminal_enforced_if_optimized"])
-        terminal_target_for_optimizer = analysis["terminal_target"] if terminal_enforced else None
-
-        result = optimize_schedule(
-            profile=ctx["profile"],
-            itinerary=ctx["itinerary"],
-            drink_menu=list(ctx["catalog"].values()),
-            target=target,
-            safety_ceiling=ctx["constraints"]["safety_ceiling"],
-            terminal_target=terminal_target_for_optimizer,
-            terminal_window_hr=analysis["terminal_window_hr"],
-            enforce_terminal=terminal_enforced,
-            percentile=90.0,
-            n_mc_samples=int(data.get("n_mc_samples", 30)),
-            max_iters=int(data.get("max_iters", 40)),
-            lambda_drinks=0.1,
-            verbose=False,
-        )
-
-        d = result["diagnostics"]
-        schedule_events = [
-            {
-                "t_start": ev.t_start,
-                "duration_hr": ev.duration_hr,
-                "drink_name": ev.drink.name,
-                "grams": ev.grams,
-                "std_drinks": ev.grams / 14.0,
-                "servings": ev.grams / ev.drink.grams_alcohol,
-                "description": ev.describe(),
-            }
-            for ev in result["schedule"].events
-        ]
-
-        terminal_goal_met = None
-        if analysis["terminal_target"] is not None:
-            terminal_goal_met = d["p_final"] <= analysis["terminal_target"] + 1e-6
-
-        t_arr = result["t"]
-        stride = max(1, len(t_arr) // 300)
-        return jsonify({
-            "trajectory": {
-                "t": t_arr[::stride].tolist(),
-                "bac_p10": result["bac_p10"][::stride].tolist(),
-                "bac_p50": result["bac_p50"][::stride].tolist(),
-                "bac_p90": result["bac_p90"][::stride].tolist(),
-            },
-            "target": {"t": target.t.tolist(), "bac": target.bac.tolist()},
-            "schedule": schedule_events,
-            "diagnostics": {
-                "n_drinks": d["n_drinks"],
-                "total_std_drinks": d["total_std"],
-                "p_peak": d["p_peak"],
-                "p_final": d["p_final"],
-                "tracking_err": d["tracking_err"],
-                "fitness": d["fitness"],
-                "terminal_violation": d["terminal_violation"],
-                "safety_ok_peak": d["p_peak"] <= ctx["constraints"]["safety_ceiling"] + 1e-6,
-                "terminal_goal_met": terminal_goal_met,
-                "terminal_target": analysis["terminal_target"],
-                "terminal_enforced": terminal_enforced,
-                "terminal_goal_label": analysis["terminal_goal_label"],
-            },
-            "terminal_analysis": analysis,
-            "was_clamped": was_clamped,
-        })
-    except ValueError as e:
-        return api_error(str(e), 400)
-    except Exception as e:
-        traceback.print_exc()
-        return api_error(str(e), 400)
+        if "max_iters" in data or "n_mc_samples" in data:
+            raise ValueError("Use quality (quick, standard or high) to set the shared search budget.")
+        plan, goal = _planner_context(data, db, _current_user(db))
+        return jsonify(optimize_response(plan, goal))
+    except (TypeError, ValueError) as exc:
+        return api_error(str(exc))
 
 
 if __name__ == "__main__":

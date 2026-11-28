@@ -1,6 +1,0 @@
-numpy
-cma
-matplotlib
-flask
-SQLAlchemy
-gunicorn

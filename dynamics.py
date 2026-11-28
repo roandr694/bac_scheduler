@@ -20,7 +20,10 @@ from typing import Dict, Tuple
 
 import numpy as np
 
-from drinks import IntakeQueue
+if __package__:
+    from .drinks import IntakeQueue
+else:
+    from drinks import IntakeQueue
 
 
 def expand_state(y: np.ndarray, k_new_events: int = 1) -> np.ndarray:
@@ -113,11 +116,22 @@ def rk4_step(
     params: Dict[str, np.ndarray],
     intake: IntakeQueue,
 ) -> np.ndarray:
-    k1 = rhs_batched(t,             y,                   params, intake)
-    k2 = rhs_batched(t + 0.5 * dt,  y + 0.5 * dt * k1,   params, intake)
-    k3 = rhs_batched(t + 0.5 * dt,  y + 0.5 * dt * k2,   params, intake)
-    k4 = rhs_batched(t + dt,        y + dt * k3,         params, intake)
-    return y + (dt / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+    # RK4 assumes a smooth RHS. Split the step at every change of intake
+    # and evaluate the piecewise-constant forcing inside each interval.
+    starts, ends, _, _ = intake.arrays()
+    boundaries = sorted({value for times in (starts, ends) for value in times
+                         if t < value < t + dt})
+    start = t
+    for end in [*boundaries, t + dt]:
+        h = end - start
+        midpoint = start + h / 2
+        k1 = rhs_batched(midpoint, y, params, intake)
+        k2 = rhs_batched(midpoint, y + h / 2 * k1, params, intake)
+        k3 = rhs_batched(midpoint, y + h / 2 * k2, params, intake)
+        k4 = rhs_batched(midpoint, y + h * k3, params, intake)
+        y = y + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+        start = end
+    return y
 
 
 # ---------------------------------------------------------------------------

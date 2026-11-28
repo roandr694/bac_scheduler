@@ -20,13 +20,22 @@ import warnings
 
 import numpy as np
 
-from biology import UserProfile, build_subject, sample_subject_params, initial_food_buffer
-from drinks import DrinkType
-from schedule import (
-    Schedule, build_slot_specs, encode_bounds, decode_schedule,
-)
-from simulator import simulate_schedule, summarize_trajectory
-from trajectories import TargetTrajectory
+if __package__:
+    from .biology import UserProfile, build_subject, sample_subject_params, initial_food_buffer
+    from .drinks import DrinkType
+    from .schedule import (
+        Schedule, build_slot_specs, encode_bounds, decode_schedule,
+    )
+    from .simulator import simulate_schedule, summarize_trajectory
+    from .trajectories import TargetTrajectory
+else:
+    from biology import UserProfile, build_subject, sample_subject_params, initial_food_buffer
+    from drinks import DrinkType
+    from schedule import (
+        Schedule, build_slot_specs, encode_bounds, decode_schedule,
+    )
+    from simulator import simulate_schedule, summarize_trajectory
+    from trajectories import TargetTrajectory
 
 
 # ---------------------------------------------------------------------------
@@ -45,6 +54,7 @@ def compute_fitness(
     lambda_drinks: float,
     lambda_smooth: float,
     enforce_terminal: bool = True,
+    *, simulation=None,
 ) -> Tuple[float, Dict[str, float]]:
     """
     Score a schedule. Lower is better.
@@ -56,13 +66,10 @@ def compute_fitness(
       drinks_penalty : lambda_drinks * n_drinks
       smoothness_penalty : lambda_smooth * sum(|bac[t+1] - bac[t]|)
     """
-    t_sim, bac_sim = simulate_schedule(
-        schedule, params, initial_food, t_end,
-    )
+    t_sim, bac_sim = simulation if simulation is not None else simulate_schedule(schedule, params, initial_food, t_end)
     summary = summarize_trajectory(t_sim, bac_sim, percentile)
     p_peak = summary["peak_pN"]
     p_final = summary["final_pN"]
-    p_trace = summary["trace_pN"]
 
     # Median trace for tracking (less noisy than p90)
     p50_trace = np.percentile(bac_sim, 50, axis=1)
@@ -160,6 +167,8 @@ def optimize_schedule(
             "Install project dependencies with 'pip install -r requirements.txt'."
         ) from exc
 
+    if safety_ceiling < 0 or (terminal_target is not None and terminal_target < 0):
+        raise ValueError("BAC bounds must be nonnegative.")
     rng = np.random.default_rng(rng_seed)
 
     # Biology
@@ -215,7 +224,8 @@ def optimize_schedule(
     es = cma.CMAEvolutionStrategy(x0, sigma0, opts)
 
     history = []
-    best_x = None
+    best_x = lower.copy()
+    leaders = []
     best_fit = np.inf
     best_diagnostics: Dict[str, float] = {}
 
@@ -247,6 +257,7 @@ def optimize_schedule(
                     best_x = x.copy()
                     best_diagnostics = diag
 
+            leaders.append((min(fits), np.asarray(xs[int(np.argmin(fits))]).copy()))
             es.tell(xs, fits)
 
             history.append({
@@ -263,19 +274,24 @@ def optimize_schedule(
                       f"peak={best_diagnostics.get('p_peak',0):.4f}  "
                       f"final={best_diagnostics.get('p_final',0):.4f}")
 
-    # Decode winner, run full-resolution simulation with larger ensemble
-    best_schedule = decode_schedule(
-        best_x, slots, K, vps,
-        min_grams_frac=min_grams_frac,
-        max_grams_frac=max_grams_frac,
-    )
-
-    # Verify with higher-precision ensemble
-    verif_rng = np.random.default_rng(rng_seed + 1)
-    verif_params = sample_subject_params(subject, 100, verif_rng)
-    t_final, bac_final = simulate_schedule(
-        best_schedule, verif_params, F0, t_end,
-    )
+    # Compare generation leaders and the feasible zero-intake baseline using
+    # the same independent ensemble returned to the caller.
+    verif_params = sample_subject_params(subject, 100, np.random.default_rng(rng_seed + 1))
+    best_verified = np.inf
+    seen = set()
+    for x in [lower, best_x, *(x for _, x in sorted(leaders, key=lambda entry: entry[0])[:12])]:
+        key = x.tobytes()
+        if key in seen:
+            continue
+        seen.add(key)
+        candidate = decode_schedule(x, slots, K, vps, min_grams_frac, max_grams_frac)
+        simulation = simulate_schedule(candidate, verif_params, F0, t_end)
+        fit, diag = compute_fitness(candidate, verif_params, F0, target, t_end, safety_ceiling,
+                                    terminal_target, percentile, lambda_drinks, lambda_smooth,
+                                    enforce_terminal, simulation=simulation)
+        if diag["peak_violation"] == 0 and diag["terminal_violation"] == 0 and fit < best_verified:
+            best_verified, best_schedule, best_diagnostics = fit, candidate, diag
+            t_final, bac_final = simulation
 
     return {
         "schedule": best_schedule,

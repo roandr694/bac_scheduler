@@ -159,6 +159,7 @@ class Plan(Base):
     updated_at = Column(DateTime, default=now_utc, onupdate=now_utc, nullable=False)
 
     user = relationship("User", back_populates="plans")
+    inputs = relationship("PlanInputs", uselist=False, cascade="all, delete-orphan")
     profile = relationship("Profile", back_populates="plans")
     phases = relationship(
         "Phase",
@@ -172,6 +173,8 @@ class Plan(Base):
             "id": self.id,
             "name": self.name,
             "profile_id": self.profile_id,
+            "profile": loads_json(self.inputs.profile_json, None) if self.inputs else None,
+            "quality": self.inputs.quality if self.inputs else "standard",
             "constraints": loads_json(self.constraints_json, {}),
             "terminal_goal": self.terminal_goal,
             "anchors": loads_json(self.anchors_json, []),
@@ -179,6 +182,14 @@ class Plan(Base):
             "created_at": self.created_at.isoformat() + "Z",
             "updated_at": self.updated_at.isoformat() + "Z",
         }
+
+
+class PlanInputs(Base):
+    """Optional per-plan overrides. Existing plans continue to use their linked profile."""
+    __tablename__ = "plan_inputs"
+    plan_id = Column(Integer, ForeignKey("plans.id"), primary_key=True)
+    profile_json = Column(Text, nullable=True)
+    quality = Column(String(16), nullable=False, default="standard")
 
 
 class Phase(Base):

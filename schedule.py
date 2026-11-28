@@ -20,7 +20,10 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from drinks import DrinkType
+if __package__:
+    from .drinks import DrinkType
+else:
+    from drinks import DrinkType
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +89,8 @@ class SlotSpec:
     phase_name: str
     mode: str                   # 'continuous' | 'discrete' | 'zero'
     menu: List[DrinkType]       # drinks available here
-    style: Optional[str] = None # 'sprinter' | 'marathoner' | None
+    style: Optional[str] = None
+    phase_end: Optional[float] = None
 
 
 def build_slot_specs(
@@ -111,6 +115,7 @@ def build_slot_specs(
                 t_start=t + k * slot_dur,
                 t_end=t + (k + 1) * slot_dur,
                 phase_idx=phase_idx,
+                phase_end=t + phase_dur,
                 phase_name=phase["name"],
                 mode=mode,
                 menu=phase_menu,
@@ -244,14 +249,12 @@ def decode_schedule(
         if slot.t_start < last_end - 1e-9:
             continue
 
-        # Skip if this drink would extend beyond the phase end
-        if slot.t_start + duration_hr > slot.t_end + 1e-9:
-            # For discrete mode, this is common — allow it to spill a bit
-            # but cap at phase boundary to avoid weirdness
-            if slot.mode == "continuous":
-                duration_hr = slot.t_end - slot.t_start
-                if duration_hr < 1.0 / 3600.0:
-                    continue
+        if slot.mode == "discrete":
+            phase_end = slot.phase_end if slot.phase_end is not None else slot.t_end
+            if slot.t_start + duration_hr > phase_end + 1e-9:
+                continue
+        else:
+            duration_hr = min(duration_hr, slot.t_end - slot.t_start)
 
         ev = DrinkEvent(
             t_start=slot.t_start,

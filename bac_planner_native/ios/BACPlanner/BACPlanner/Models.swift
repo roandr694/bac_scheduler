@@ -178,11 +178,11 @@ enum CalculationQuality: String, Codable, CaseIterable, Identifiable {
     var settings: OptimizerSettings {
         switch self {
         case .quick:
-            return OptimizerSettings(samples: 8, iterations: 16, population: 16, slotMinutes: 20)
+            return OptimizerSettings(samples: 48, iterations: 18, population: 20, slotMinutes: 15)
         case .standard:
-            return OptimizerSettings(samples: 24, iterations: 28, population: 22, slotMinutes: 15)
+            return OptimizerSettings(samples: 72, iterations: 28, population: 24, slotMinutes: 15)
         case .high:
-            return OptimizerSettings(samples: 40, iterations: 36, population: 24, slotMinutes: 15)
+            return OptimizerSettings(samples: 96, iterations: 30, population: 28, slotMinutes: 15)
         }
     }
 }

@@ -106,8 +106,8 @@ enum NightCurveEngine {
                 maxDrawnBac: maxDrawnBac,
                 currentBacAtActiveEnd: activeEndBac,
                 currentBacAtEffectiveEnd: currentEndBac,
-                maxPlateau: maxPlateau,
-                maxPeak: maxPeak,
+                maxPlateau: drinkingDuration > 0 ? min(maxPlateau, snapshot.constraints.bacUpperLimit) : 0,
+                maxPeak: drinkingDuration > 0 ? min(maxPeak, snapshot.constraints.bacUpperLimit) : 0,
                 drinksBudget: drinkBudget
             )
         } else {
@@ -150,8 +150,9 @@ enum NightCurveEngine {
             terminalTarget: 0.05,
             terminalWindowHr: constraints.afterNightPreviewHr
         )
-        let peakBac = min(0.06, max(0.03, reportMaxPlateau * 0.9))
-        let finalBac = max(0.02, peakBac * 0.5)
+        let cap = constraints.bacUpperLimit * 0.95
+        let peakBac = activeDrinkingDuration(phases) > 0 ? min(cap, 0.06, max(0.03, reportMaxPlateau * 0.9)) : 0
+        let finalBac = min(peakBac, max(0.02, peakBac * 0.5))
         return defaultAnchors(
             phases: phases,
             passiveWindowHr: constraints.afterNightPreviewHr,
@@ -163,7 +164,7 @@ enum NightCurveEngine {
     static func optimize(
         snapshot: PlannerSnapshot,
         progress: @escaping @Sendable (Double) -> Void = { _ in }
-    ) async throws -> OptimizationResult {
+    ) throws -> OptimizationResult {
         let issues = validate(snapshot: snapshot)
         if let firstBlocking = issues.first(where: {
             if case .curveAboveLimit = $0 { return false }
@@ -185,14 +186,15 @@ enum NightCurveEngine {
         }
 
         let subject = buildSubject(snapshot.profile)
+        // Fixed seeds keep repeated runs reproducible within each quality preset.
         var searchRng = SeededGenerator(seed: 42)
         let searchParams = sampleSubjectParams(subject: subject, samples: searchSampleCount(for: snapshot.quality), rng: &searchRng)
-        var verificationRng = SeededGenerator(seed: 43)
-        let verificationParams = sampleSubjectParams(subject: subject, samples: settings.samples, rng: &verificationRng)
+        var selectionRng = SeededGenerator(seed: 43)
+        let selectionParams = sampleSubjectParams(subject: subject, samples: settings.samples, rng: &selectionRng)
         var optimizerRng = SeededGenerator(seed: 44)
         let initialFood = initialFoodBuffer(profile: snapshot.profile, subject: subject)
         let terminalEnforced = analysis.terminalEnforcedIfOptimized
-        let terminalTarget = terminalEnforced ? analysis.terminalTarget : nil
+        let terminalTarget = analysis.terminalTarget
         let target = targetFromAnchors(snapshot.anchors, bacCap: snapshot.constraints.bacUpperLimit * 0.95)
         let wasClamped = snapshot.anchors.contains { $0.bac > snapshot.constraints.bacUpperLimit * 0.95 }
         let encoding = encode(slots: slots)
@@ -290,32 +292,50 @@ enum NightCurveEngine {
             progress(Double(iteration + 1) / Double(settings.iterations))
         }
 
-        let refined = refineCandidate(
-            bestX,
-            slots: slots,
-            encoding: encoding,
-            params: searchParams,
-            initialFood: initialFood,
-            target: target,
-            tEnd: analysis.activeEndHr + analysis.terminalWindowHr,
-            safetyCeiling: snapshot.constraints.bacUpperLimit,
-            terminalTarget: terminalTarget,
-            terminalEnforced: terminalEnforced,
-            passes: refinementPasses(for: snapshot.quality)
-        )
-        if refined.diagnostics.fitness < bestFitness {
-            bestX = refined.x
-            bestFitness = refined.diagnostics.fitness
-        }
-        recordCandidate(fitness: refined.diagnostics.fitness, x: refined.x)
-
+        // Polish the most promising distinct candidates with local coordinate
+        // search. Refining several archive leaders (not just the CEM incumbent)
+        // makes the final result reliable: whatever good region any warm start or
+        // generation discovered gets driven to its local optimum before we choose.
         candidateArchive.sort { $0.0 < $1.0 }
-        let verificationCandidates = [bestX, refined.x] + seedCandidates + candidateArchive.prefix(24).map(\.1)
-        let verified = selectBestCandidate(
+        // Refine a diverse set: the incumbent, the best distinct archive leaders,
+        // and the warm starts (which spread across different drink-timing basins
+        // the converged archive may have dropped). Polishing several basins is
+        // what makes the final choice robust rather than luck-of-one-trajectory.
+        let refineSeeds = dedupedCandidates(
+            [bestX] + candidateArchive.map(\.1) + seedCandidates,
+            limit: refineLeaderCount(for: snapshot.quality)
+        )
+        var refinedCandidates: [[Double]] = []
+        for seed in refineSeeds {
+            try Task.checkCancellation()
+            let refined = try refineCandidate(
+                seed,
+                slots: slots,
+                encoding: encoding,
+                params: searchParams,
+                initialFood: initialFood,
+                target: target,
+                tEnd: analysis.activeEndHr + analysis.terminalWindowHr,
+                safetyCeiling: snapshot.constraints.bacUpperLimit,
+                terminalTarget: terminalTarget,
+                terminalEnforced: terminalEnforced,
+                passes: refinementPasses(for: snapshot.quality)
+            )
+            refinedCandidates.append(refined.x)
+            if refined.diagnostics.fitness < bestFitness {
+                bestX = refined.x
+                bestFitness = refined.diagnostics.fitness
+            }
+        }
+
+        // Final pick and the displayed trajectory both use the larger selection
+        // ensemble, so what we show is exactly what we chose.
+        let verificationCandidates = [bestX] + refinedCandidates + seedCandidates + candidateArchive.prefix(24).map(\.1)
+        let verified = try selectBestCandidate(
             candidates: verificationCandidates,
             slots: slots,
             encoding: encoding,
-            params: verificationParams,
+            params: selectionParams,
             initialFood: initialFood,
             target: target,
             tEnd: analysis.activeEndHr + analysis.terminalWindowHr,
@@ -328,14 +348,13 @@ enum NightCurveEngine {
         let bestSchedule = decodeSchedule(bestX, slots: slots, k: encoding.k, varsPerSlot: encoding.varsPerSlot)
         let simulation = simulateSchedule(
             schedule: bestSchedule,
-            params: verificationParams,
+            params: selectionParams,
             initialFood: initialFood,
             tEnd: analysis.activeEndHr + analysis.terminalWindowHr,
             dt: 1.0 / 60.0
         )
         let trajectory = summarizeTrajectory(simulation: simulation)
-        let downsampledTrajectory = downsample(trajectory: trajectory, maxCount: 300)
-        let downsampledTarget = downsample(target: target, maxCount: 300)
+        let targetCurve = TargetCurve(t: target.t, bac: target.bac, weight: target.weight)
         let diagnostics = verified.diagnostics
 
         let resultTitle = "NightCurve \(DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .short))"
@@ -345,8 +364,8 @@ enum NightCurveEngine {
             createdAt: Date(),
             inputFingerprint: snapshot.fingerprint(),
             snapshot: snapshot,
-            trajectory: downsampledTrajectory,
-            target: downsampledTarget,
+            trajectory: trajectory,
+            target: targetCurve,
             schedule: bestSchedule.events.map { $0.publicEvent() },
             diagnostics: diagnostics,
             terminalAnalysis: analysis,
@@ -368,10 +387,33 @@ enum NightCurveEngine {
         if snapshot.phases.isEmpty {
             issues.append(.noPhases)
         }
-        let catalog = snapshot.drinkCatalog()
+        let c = snapshot.constraints
+        if !(0.01...0.30).contains(c.bacUpperLimit) || !(0.5...8).contains(c.afterNightPreviewHr)
+            || c.maxTaperWindowHr < c.afterNightPreviewHr || c.maxTaperWindowHr > 16 {
+            issues.append(.invalidProfile("Check the BAC limit and after-night windows."))
+        }
+        if !(0...12).contains(snapshot.profile.hoursSinceMeal) {
+            issues.append(.invalidProfile("Hours since meal should be between 0 and 12."))
+        }
+        if snapshot.phases.contains(where: { $0.duration <= 0 || $0.duration > 12 }) {
+            issues.append(.invalidProfile("Each phase must last more than zero and at most 12 hours."))
+        }
+        if snapshot.anchors.isEmpty || snapshot.anchors.contains(where: {
+            $0.t < 0 || $0.bac < 0 || ($0.weight ?? 1) < 0
+        }) {
+            issues.append(.invalidProfile("Supply a target curve with nonnegative times, values and weights."))
+        }
+        let drinks = snapshot.allDrinks()
+        let keys = Set(drinks.map(\.key))
+        if keys.count != drinks.count || snapshot.customDrinks.contains(where: {
+            $0.abv <= 0 || $0.abv > 0.95 || $0.volumeMl <= 0 || $0.volumeMl > 2000
+            || $0.kaBaseHr <= 0 || $0.kaBaseHr > 10 || $0.carbonationFactor <= 0
+            || $0.carbonationFactor > 3 || $0.naturalSipMin <= 0 || $0.naturalSipMin > 240
+        }) {
+            issues.append(.invalidProfile("Check custom drink keys, strength, volume and timing."))
+        }
         for phase in snapshot.phases where phase.mode != .noDrinks {
-            let validMenu = phase.menu.filter { catalog[$0] != nil }
-            if validMenu.isEmpty {
+            if phase.menu.isEmpty || !phase.menu.allSatisfy(keys.contains) {
                 issues.append(.emptyDrinkMenu(phase.name))
             }
         }
@@ -382,7 +424,7 @@ enum NightCurveEngine {
     }
 }
 
-private struct SubjectParams {
+struct SubjectParams {
     var vd: [Double]
     var vmax: [Double]
     var km: [Double]
@@ -404,6 +446,7 @@ private struct TargetData {
 private struct SlotSpec {
     var tStart: Double
     var tEnd: Double
+    var phaseEnd: Double
     var phaseName: String
     var mode: PhaseMode
     var menu: [DrinkType]
@@ -494,10 +537,6 @@ private struct SeededGenerator {
         cachedNormal = radius * sin(theta)
         return radius * cos(theta)
     }
-
-    mutating func logNormal(sigma: Double) -> Double {
-        exp(sigma * normal())
-    }
 }
 
 private func totalDuration(_ phases: [Phase]) -> Double {
@@ -535,22 +574,11 @@ private func interpolate(x: [Double], y: [Double], query: Double) -> Double {
     return y[low] + frac * (y[high] - y[low])
 }
 
-private func eliminationRateBacPerHr(subject: SubjectBiology, bacPercent: Double) -> Double {
-    let concentration = bacPercent * 10.0
-    let elim = subject.vmaxGPerHr * concentration / (subject.kmGPerL + concentration)
-    return elim / subject.vdL / 10.0
-}
-
-private func timeToThreshold(subject: SubjectBiology, bacStart: Double, bacTarget: Double, dt: Double = 1.0 / 60.0) -> Double {
-    if bacStart <= bacTarget + 1e-9 { return 0 }
-    var bac = bacStart
-    var t = 0.0
-    for _ in 0..<Int(48.0 / dt) {
-        bac -= eliminationRateBacPerHr(subject: subject, bacPercent: bac) * dt
-        t += dt
-        if bac <= bacTarget { return t }
-    }
-    return .infinity
+private func timeToThreshold(subject: SubjectBiology, bacStart: Double, bacTarget: Double) -> Double {
+    if bacStart <= bacTarget { return 0 }
+    guard bacTarget > 0 else { return .infinity }
+    return subject.vdL / subject.vmaxGPerHr
+        * (10 * (bacStart - bacTarget) + subject.kmGPerL * log(bacStart / bacTarget))
 }
 
 private func maxSustainablePlateau(subject: SubjectBiology, terminalTarget: Double, terminalWindowHr: Double) -> Double {
@@ -647,9 +675,9 @@ private func defaultAnchors(phases: [Phase], passiveWindowHr: Double, peakBac: D
 
 private func dedupe(_ anchors: [Anchor]) -> [Anchor] {
     var output: [Anchor] = []
-    var seen = Set<Int>()
+    var seen = Set<Double>()
     for anchor in anchors.sorted(by: { $0.t < $1.t }) {
-        let key = Int(round(anchor.t * 1000))
+        let key = (anchor.t * 1000).rounded()
         if seen.contains(key) {
             output[output.count - 1] = anchor
         } else {
@@ -660,19 +688,77 @@ private func dedupe(_ anchors: [Anchor]) -> [Anchor] {
     return output
 }
 
-private func sampleSubjectParams(subject: SubjectBiology, samples: Int, rng: inout SeededGenerator) -> SubjectParams {
-    var vd: [Double] = []
-    var vmax: [Double] = []
-    var firstPass: [Double] = []
-    var foodRate: [Double] = []
-    var foodGain: [Double] = []
+/// Inverse standard-normal CDF (Acklam's rational approximation, ~1e-9 accuracy).
+private func inverseNormalCDF(_ p: Double) -> Double {
+    let pp = min(max(p, 1e-12), 1 - 1e-12)
+    let a: [Double] = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
+                        1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00]
+    let b: [Double] = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
+                        6.680131188771972e+01, -1.328068155288572e+01]
+    let c: [Double] = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00,
+                       -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00]
+    let d: [Double] = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00,
+                       3.754408661907416e+00]
+    let plow = 0.02425
+    let phigh = 1 - plow
+    if pp < plow {
+        let q = (-2 * log(pp)).squareRoot()
+        return (((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5]) /
+               ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1)
+    } else if pp <= phigh {
+        let q = pp - 0.5
+        let r = q*q
+        return (((((a[0]*r+a[1])*r+a[2])*r+a[3])*r+a[4])*r+a[5]) * q /
+               (((((b[0]*r+b[1])*r+b[2])*r+b[3])*r+b[4])*r+1)
+    } else {
+        let q = (-2 * log(1 - pp)).squareRoot()
+        return -(((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5]) /
+                ((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1)
+    }
+}
 
-    for _ in 0..<samples {
-        vd.append(subject.vdL * rng.logNormal(sigma: 0.08))
-        vmax.append(subject.vmaxGPerHr * rng.logNormal(sigma: 0.20))
-        firstPass.append(min(max(subject.firstPassFraction * rng.logNormal(sigma: 0.25), 0), 0.35))
-        foodRate.append(subject.foodEmptyingRate * rng.logNormal(sigma: 0.15))
-        foodGain.append(subject.foodSlowingGain * rng.logNormal(sigma: 0.20))
+/// One stratified standard-normal draw per equal-probability stratum, then shuffled.
+/// This Latin-hypercube layout makes the ensemble cover each parameter's range
+/// evenly, so percentile estimates (the p50 we track and p90 we constrain) are far
+/// less noisy than independent draws for the same sample count.
+private func stratifiedNormals(count: Int, rng: inout SeededGenerator) -> [Double] {
+    guard count > 0 else { return [] }
+    var z = [Double]()
+    z.reserveCapacity(count)
+    for stratum in 0..<count {
+        let u = (Double(stratum) + rng.uniform()) / Double(count)
+        z.append(inverseNormalCDF(u))
+    }
+    var index = count - 1
+    while index > 0 {
+        let swap = Int(rng.nextUInt64() % UInt64(index + 1))
+        z.swapAt(index, swap)
+        index -= 1
+    }
+    return z
+}
+
+private func sampleSubjectParams(subject: SubjectBiology, samples: Int, rng: inout SeededGenerator) -> SubjectParams {
+    // Same log-normal marginals as before, but stratified per parameter so the
+    // ensemble is a low-variance representation of the uncertainty distribution.
+    let zVd = stratifiedNormals(count: samples, rng: &rng)
+    let zVmax = stratifiedNormals(count: samples, rng: &rng)
+    let zFirstPass = stratifiedNormals(count: samples, rng: &rng)
+    let zFoodRate = stratifiedNormals(count: samples, rng: &rng)
+    let zFoodGain = stratifiedNormals(count: samples, rng: &rng)
+
+    var vd: [Double] = []; vd.reserveCapacity(samples)
+    var vmax: [Double] = []; vmax.reserveCapacity(samples)
+    var firstPass: [Double] = []; firstPass.reserveCapacity(samples)
+    var foodRate: [Double] = []; foodRate.reserveCapacity(samples)
+    var foodGain: [Double] = []; foodGain.reserveCapacity(samples)
+
+    for i in 0..<samples {
+        vd.append(subject.vdL * exp(0.08 * zVd[i]))
+        vmax.append(subject.vmaxGPerHr * exp(0.20 * zVmax[i]))
+        firstPass.append(min(max(subject.firstPassFraction * exp(0.25 * zFirstPass[i]), 0), 0.35))
+        foodRate.append(subject.foodEmptyingRate * exp(0.15 * zFoodRate[i]))
+        foodGain.append(subject.foodSlowingGain * exp(0.20 * zFoodGain[i]))
     }
 
     return SubjectParams(
@@ -685,25 +771,10 @@ private func sampleSubjectParams(subject: SubjectBiology, samples: Int, rng: ino
     )
 }
 
-private func targetFromAnchors(_ anchors: [Anchor], bacCap: Double? = nil, dt: Double = 1.0 / 60.0) -> TargetData {
+private func targetFromAnchors(_ anchors: [Anchor], bacCap: Double) -> TargetData {
     let ordered = sortedAnchors(anchors)
-    guard let first = ordered.first, let last = ordered.last else {
-        return TargetData(t: [0], bac: [0], weight: [1])
-    }
-    var t: [Double] = []
-    var value = first.t
-    while value <= last.t + 1e-9 {
-        t.append(value)
-        value += dt
-    }
-    let anchorTimes = ordered.map(\.t)
-    let anchorBac = ordered.map { min($0.bac, bacCap ?? $0.bac) }
-    let anchorWeight = ordered.map { $0.weight ?? 1.0 }
-    return TargetData(
-        t: t,
-        bac: t.map { interpolate(x: anchorTimes, y: anchorBac, query: $0) },
-        weight: t.map { interpolate(x: anchorTimes, y: anchorWeight, query: $0) }
-    )
+    return TargetData(t: ordered.map(\.t), bac: ordered.map { min($0.bac, bacCap) },
+                      weight: ordered.map { $0.weight ?? 1.0 })
 }
 
 private func buildSlotSpecs(phases: [Phase], catalog: [String: DrinkType], slotMinutes: Double) throws -> [SlotSpec] {
@@ -722,6 +793,7 @@ private func buildSlotSpecs(phases: [Phase], catalog: [String: DrinkType], slotM
             slots.append(SlotSpec(
                 tStart: cursor + Double(index) * slotDuration,
                 tEnd: cursor + Double(index + 1) * slotDuration,
+                phaseEnd: cursor + duration,
                 phaseName: phase.name,
                 mode: phase.mode,
                 menu: menu,
@@ -807,26 +879,52 @@ private func sampleCandidate(
     }
 }
 
+/// Size of the cheap inner-search ensemble. Stratified, so these modest counts
+/// behave like much larger independent draws.
 private func searchSampleCount(for quality: CalculationQuality) -> Int {
     switch quality {
     case .quick:
-        return 6
+        return 24
     case .standard:
-        return 8
+        return 30
     case .high:
-        return 12
+        return 36
     }
 }
 
 private func refinementPasses(for quality: CalculationQuality) -> Int {
     switch quality {
     case .quick:
-        return 1
-    case .standard:
         return 2
-    case .high:
+    case .standard:
         return 3
+    case .high:
+        return 4
     }
+}
+
+/// How many distinct candidate basins get the full local-refinement polish.
+private func refineLeaderCount(for quality: CalculationQuality) -> Int {
+    switch quality {
+    case .quick:
+        return 3
+    case .standard:
+        return 4
+    case .high:
+        return 5
+    }
+}
+
+/// Distinct candidates by their complete encoding, preserving order, capped at `limit`.
+private func dedupedCandidates(_ candidates: [[Double]], limit: Int) -> [[Double]] {
+    var output: [[Double]] = []
+    var seen = Set<[Double]>()
+    for candidate in candidates where !candidate.isEmpty {
+        guard seen.insert(candidate).inserted else { continue }
+        output.append(candidate)
+        if output.count >= limit { break }
+    }
+    return output
 }
 
 private func refineCandidate(
@@ -841,7 +939,7 @@ private func refineCandidate(
     terminalTarget: Double?,
     terminalEnforced: Bool,
     passes: Int
-) -> (x: [Double], diagnostics: Diagnostics) {
+) throws -> (x: [Double], diagnostics: Diagnostics) {
     func evaluate(_ candidate: [Double]) -> Diagnostics {
         let schedule = decodeSchedule(candidate, slots: slots, k: encoding.k, varsPerSlot: encoding.varsPerSlot)
         return computeFitness(
@@ -867,6 +965,7 @@ private func refineCandidate(
         var improvedInPass = false
 
         for slotIndex in slots.indices {
+            try Task.checkCancellation()
             let slot = slots[slotIndex]
             guard slot.mode != .noDrinks else { continue }
             let base = slotIndex * encoding.varsPerSlot
@@ -927,6 +1026,7 @@ private func refineCandidate(
 
         let drinkingSlots = slots.indices.filter { slots[$0].mode != .noDrinks }
         for source in drinkingSlots.reversed() {
+            try Task.checkCancellation()
             let sourceBase = source * encoding.varsPerSlot
             guard sigmoid(bestX[sourceBase]) >= 0.5 else { continue }
 
@@ -968,15 +1068,19 @@ private func selectBestCandidate(
     safetyCeiling: Double,
     terminalTarget: Double?,
     terminalEnforced: Bool
-) -> (x: [Double], diagnostics: Diagnostics) {
-    var seen = Set<String>()
-    var bestX = candidates.first ?? []
-    var bestDiagnostics: Diagnostics?
+) throws -> (x: [Double], diagnostics: Diagnostics) {
+    var seen = Set<[Double]>()
+    // A zero-intake schedule is always feasible for valid nonnegative limits.
+    var bestX = encoding.lower
+    var bestDiagnostics = computeFitness(
+        schedule: InternalSchedule(), params: params, initialFood: initialFood,
+        target: target, tEnd: tEnd, safetyCeiling: safetyCeiling,
+        terminalTarget: terminalTarget, terminalEnforced: terminalEnforced
+    ).diagnostics
 
     for candidate in candidates where !candidate.isEmpty {
-        let signature = candidate.prefix(24).map { String(format: "%.3f", $0) }.joined(separator: ",")
-        if seen.contains(signature) { continue }
-        seen.insert(signature)
+        try Task.checkCancellation()
+        guard seen.insert(candidate).inserted else { continue }
 
         let schedule = decodeSchedule(candidate, slots: slots, k: encoding.k, varsPerSlot: encoding.varsPerSlot)
         let diagnostics = computeFitness(
@@ -990,27 +1094,14 @@ private func selectBestCandidate(
             terminalEnforced: terminalEnforced
         ).diagnostics
 
-        if bestDiagnostics == nil || diagnostics.fitness < bestDiagnostics!.fitness {
+        if diagnostics.safetyOkPeak && (!terminalEnforced || diagnostics.terminalGoalMet == true)
+            && diagnostics.fitness < bestDiagnostics.fitness {
             bestX = candidate
             bestDiagnostics = diagnostics
         }
     }
 
-    if let bestDiagnostics {
-        return (bestX, bestDiagnostics)
-    }
-
-    let fallback = computeFitness(
-        schedule: InternalSchedule(),
-        params: params,
-        initialFood: initialFood,
-        target: target,
-        tEnd: tEnd,
-        safetyCeiling: safetyCeiling,
-        terminalTarget: terminalTarget,
-        terminalEnforced: terminalEnforced
-    ).diagnostics
-    return (bestX, fallback)
+    return (bestX, bestDiagnostics)
 }
 
 private func weightedEliteStats(elites: [(Double, [Double], Diagnostics)], dimension: Int) -> (mean: [Double], std: [Double]) {
@@ -1108,6 +1199,7 @@ private func decodeSchedule(_ x: [Double], slots: [SlotSpec], k: Int, varsPerSlo
         }
 
         if slot.tStart < lastEnd - 1e-9 { continue }
+        if slot.mode == .individualServings && slot.tStart + duration > slot.phaseEnd + 1e-9 { continue }
         if slot.tStart + duration > slot.tEnd + 1e-9 && slot.mode == .sipOverPhase {
             duration = slot.tEnd - slot.tStart
             if duration < 1.0 / 3600.0 { continue }
@@ -1130,6 +1222,142 @@ private func clamp(_ value: Double, _ lower: Double, _ upper: Double) -> Double 
     min(max(value, lower), upper)
 }
 
+// MARK: - Vectorized ensemble integrator
+//
+// State for the whole Monte Carlo ensemble lives in ONE contiguous buffer of
+// length sampleCount * stateCount, laid out sample-major:
+//     y[sample * stateCount + state]
+// with state = 0..<eventCount stomach compartments, then blood, then food.
+// RK4 reuses preallocated scratch buffers, so a step does no heap allocation.
+// This is the same model as the old array-of-arrays code, just far faster,
+// which is what lets us afford larger, less noisy ensembles.
+
+struct EventArrays {
+    var start: [Double]
+    var end: [Double]
+    var rate: [Double]   // grams per hour while pouring
+    var ka: [Double]
+    var count: Int { start.count }
+}
+
+private func eventArrays(_ schedule: InternalSchedule) -> EventArrays {
+    var start = [Double](); var end = [Double](); var rate = [Double](); var ka = [Double]()
+    start.reserveCapacity(schedule.events.count)
+    end.reserveCapacity(schedule.events.count)
+    rate.reserveCapacity(schedule.events.count)
+    ka.reserveCapacity(schedule.events.count)
+    for event in schedule.events {
+        start.append(event.tStart)
+        end.append(event.tEnd)
+        rate.append(event.grams / max(event.durationHr, 1e-6))
+        ka.append(event.drink.kaHr)
+    }
+    return EventArrays(start: start, end: end, rate: rate, ka: ka)
+}
+
+final class EnsembleIntegrator {
+    let sampleCount: Int
+    let eventCount: Int
+    let stateCount: Int
+    let events: EventArrays
+    let params: SubjectParams
+    private let boundaries: [Double]
+    private var k1: [Double]
+    private var k2: [Double]
+    private var k3: [Double]
+    private var k4: [Double]
+    private var tmp: [Double]
+
+    init(events: EventArrays, params: SubjectParams) {
+        self.sampleCount = params.vd.count
+        self.eventCount = events.count
+        self.stateCount = events.count + 2
+        self.events = events
+        self.boundaries = Array(Set(events.start + events.end)).sorted()
+        self.params = params
+        let length = sampleCount * stateCount
+        k1 = [Double](repeating: 0, count: length)
+        k2 = [Double](repeating: 0, count: length)
+        k3 = [Double](repeating: 0, count: length)
+        k4 = [Double](repeating: 0, count: length)
+        tmp = [Double](repeating: 0, count: length)
+    }
+
+    func makeInitialState(initialFood: Double) -> [Double] {
+        var y = [Double](repeating: 0, count: sampleCount * stateCount)
+        let foodIndex = eventCount + 1
+        for sample in 0..<sampleCount {
+            y[sample * stateCount + foodIndex] = initialFood
+        }
+        return y
+    }
+
+    /// BAC (percent) for every sample at the current state.
+    func fillBac(_ y: [Double], into bac: inout [Double]) {
+        let bloodIndex = eventCount
+        for sample in 0..<sampleCount {
+            bac[sample] = max(y[sample * stateCount + bloodIndex], 0) / params.vd[sample] / 10.0
+        }
+    }
+
+    private func deriv(_ t: Double, _ y: [Double], _ out: inout [Double]) {
+        let bloodIndex = eventCount
+        let foodIndex = eventCount + 1
+        y.withUnsafeBufferPointer { yp in
+            out.withUnsafeMutableBufferPointer { op in
+                for sample in 0..<sampleCount {
+                    let base = sample * stateCount
+                    let blood = max(yp[base + bloodIndex], 0)
+                    let food = max(yp[base + foodIndex], 0)
+                    let concentration = blood / params.vd[sample]
+                    let elimination = params.vmax[sample] * concentration / (params.km[sample] + concentration)
+                    let kaModifier = 1.0 / (1.0 + params.foodGain[sample] * food)
+                    var totalAbsorbed = 0.0
+                    for eventIndex in 0..<eventCount {
+                        let active = events.start[eventIndex] <= t && t < events.end[eventIndex]
+                        let pour = active ? events.rate[eventIndex] : 0.0
+                        let stomach = max(yp[base + eventIndex], 0)
+                        let absorbed = events.ka[eventIndex] * kaModifier * stomach
+                        op[base + eventIndex] = pour - absorbed
+                        totalAbsorbed += absorbed
+                    }
+                    op[base + bloodIndex] = totalAbsorbed * (1.0 - params.firstPass[sample]) - elimination
+                    op[base + foodIndex] = -params.foodRate[sample] * food
+                }
+            }
+        }
+    }
+
+    /// Advance `y` in place by `dt` with a single RK4 step.
+    func step(_ t: Double, _ y: inout [Double], _ dt: Double) {
+        let end = t + dt
+        var start = t
+        for boundary in boundaries where boundary > t && boundary < end {
+            advance(start, boundary, &y)
+            start = boundary
+        }
+        advance(start, end, &y)
+    }
+
+    // Between two event boundaries the intake is constant. Use a single
+    // interior time for all four stages, including the right endpoint.
+    private func advance(_ start: Double, _ end: Double, _ y: inout [Double]) {
+        let dt = end - start
+        let half = 0.5 * dt
+        let midpoint = start + half
+        let length = y.count
+        deriv(midpoint, y, &k1)
+        for i in 0..<length { tmp[i] = y[i] + half * k1[i] }
+        deriv(midpoint, tmp, &k2)
+        for i in 0..<length { tmp[i] = y[i] + half * k2[i] }
+        deriv(midpoint, tmp, &k3)
+        for i in 0..<length { tmp[i] = y[i] + dt * k3[i] }
+        deriv(midpoint, tmp, &k4)
+        let sixth = dt / 6.0
+        for i in 0..<length { y[i] += sixth * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]) }
+    }
+}
+
 private func simulateSchedule(
     schedule: InternalSchedule,
     params: SubjectParams,
@@ -1137,87 +1365,23 @@ private func simulateSchedule(
     tEnd: Double,
     dt: Double
 ) -> SimulationOutput {
-    let eventCount = schedule.events.count
-    let sampleCount = params.vd.count
-    var y = Array(repeating: Array(repeating: 0.0, count: eventCount + 2), count: sampleCount)
-    for sample in 0..<sampleCount {
-        y[sample][eventCount + 1] = initialFood
-    }
+    let integrator = EnsembleIntegrator(events: eventArrays(schedule), params: params)
+    var y = integrator.makeInitialState(initialFood: initialFood)
+    var bac = [Double](repeating: 0, count: integrator.sampleCount)
 
+    integrator.fillBac(y, into: &bac)
     var tValues = [0.0]
-    var bacByTime = [bacValues(y: y, eventCount: eventCount, vd: params.vd)]
+    var bacByTime = [bac]
     var time = 0.0
     while time < tEnd - 1e-9 {
         let step = min(dt, tEnd - time)
-        y = rk4Step(time: time, y: y, dt: step, params: params, events: schedule.events)
+        integrator.step(time, &y, step)
         time += step
+        integrator.fillBac(y, into: &bac)
         tValues.append(time)
-        bacByTime.append(bacValues(y: y, eventCount: eventCount, vd: params.vd))
+        bacByTime.append(bac)
     }
     return SimulationOutput(t: tValues, bacByTime: bacByTime)
-}
-
-private func bacValues(y: [[Double]], eventCount: Int, vd: [Double]) -> [Double] {
-    y.indices.map { sample in max(y[sample][eventCount], 0) / vd[sample] / 10.0 }
-}
-
-private func rk4Step(
-    time: Double,
-    y: [[Double]],
-    dt: Double,
-    params: SubjectParams,
-    events: [InternalEvent]
-) -> [[Double]] {
-    let k1 = rhs(time: time, y: y, params: params, events: events)
-    let k2 = rhs(time: time + 0.5 * dt, y: add(y, k1, scale: 0.5 * dt), params: params, events: events)
-    let k3 = rhs(time: time + 0.5 * dt, y: add(y, k2, scale: 0.5 * dt), params: params, events: events)
-    let k4 = rhs(time: time + dt, y: add(y, k3, scale: dt), params: params, events: events)
-    var output = y
-    for sample in output.indices {
-        for state in output[sample].indices {
-            output[sample][state] += dt / 6.0 * (k1[sample][state] + 2 * k2[sample][state] + 2 * k3[sample][state] + k4[sample][state])
-        }
-    }
-    return output
-}
-
-private func add(_ lhs: [[Double]], _ rhs: [[Double]], scale: Double) -> [[Double]] {
-    var output = lhs
-    for sample in output.indices {
-        for state in output[sample].indices {
-            output[sample][state] += scale * rhs[sample][state]
-        }
-    }
-    return output
-}
-
-private func rhs(time: Double, y: [[Double]], params: SubjectParams, events: [InternalEvent]) -> [[Double]] {
-    let eventCount = events.count
-    var output = Array(repeating: Array(repeating: 0.0, count: eventCount + 2), count: y.count)
-
-    for sample in y.indices {
-        let blood = max(y[sample][eventCount], 0)
-        let food = max(y[sample][eventCount + 1], 0)
-        let concentration = blood / params.vd[sample]
-        let elimination = params.vmax[sample] * concentration / (params.km[sample] + concentration)
-        let kaModifier = 1.0 / (1.0 + params.foodGain[sample] * food)
-        var totalAbsorbed = 0.0
-
-        for eventIndex in 0..<eventCount {
-            let event = events[eventIndex]
-            let active = event.tStart <= time && time < event.tEnd
-            let pour = active ? event.grams / max(event.durationHr, 1e-6) : 0.0
-            let stomach = max(y[sample][eventIndex], 0)
-            let absorbed = event.drink.kaHr * kaModifier * stomach
-            output[sample][eventIndex] = pour - absorbed
-            totalAbsorbed += absorbed
-        }
-
-        output[sample][eventCount] = totalAbsorbed * (1.0 - params.firstPass[sample]) - elimination
-        output[sample][eventCount + 1] = -params.foodRate[sample] * food
-    }
-
-    return output
 }
 
 private func computeFitness(
@@ -1230,15 +1394,12 @@ private func computeFitness(
     terminalTarget: Double?,
     terminalEnforced: Bool
 ) -> FitnessOutput {
-    let eventCount = schedule.events.count
-    let sampleCount = params.vd.count
-    var y = Array(repeating: Array(repeating: 0.0, count: eventCount + 2), count: sampleCount)
-    for sample in 0..<sampleCount {
-        y[sample][eventCount + 1] = initialFood
-    }
+    let integrator = EnsembleIntegrator(events: eventArrays(schedule), params: params)
+    var y = integrator.makeInitialState(initialFood: initialFood)
+    var bac = [Double](repeating: 0, count: integrator.sampleCount)
 
     var time = 0.0
-    var bac = bacValues(y: y, eventCount: eventCount, vd: params.vd)
+    integrator.fillBac(y, into: &bac)
     var p50 = percentile(bac, 50)
     var p90 = percentile(bac, 90)
     var pPeak = p90
@@ -1252,10 +1413,10 @@ private func computeFitness(
 
     while time < tEnd - 1e-9 {
         let step = min(dt, tEnd - time)
-        y = rk4Step(time: time, y: y, dt: step, params: params, events: schedule.events)
+        integrator.step(time, &y, step)
         time += step
 
-        bac = bacValues(y: y, eventCount: eventCount, vd: params.vd)
+        integrator.fillBac(y, into: &bac)
         p50 = percentile(bac, 50)
         p90 = percentile(bac, 90)
         pPeak = max(pPeak, p90)
@@ -1284,8 +1445,8 @@ private func computeFitness(
         trackingErr: trackingErr,
         fitness: fitness,
         terminalViolation: terminalViolation,
-        safetyOkPeak: pPeak <= safetyCeiling + 1e-6,
-        terminalGoalMet: terminalTarget.map { pFinal <= $0 + 1e-6 },
+        safetyOkPeak: pPeak <= safetyCeiling,
+        terminalGoalMet: terminalTarget.map { pFinal <= $0 },
         terminalTarget: terminalTarget,
         terminalEnforced: terminalEnforced,
         taperLabel: terminalTarget == nil ? TaperGoal.curveOnly.label : (terminalEnforced ? "Applied" : "Advisory")
@@ -1312,40 +1473,4 @@ private func percentile(_ values: [Double], _ p: Double) -> Double {
     if low == high { return sorted[low] }
     let fraction = position - Double(low)
     return sorted[low] + fraction * (sorted[high] - sorted[low])
-}
-
-private func trapezoid(y: [Double], x: [Double]) -> Double {
-    guard y.count > 1, y.count == x.count else { return 0 }
-    var total = 0.0
-    for index in 1..<y.count {
-        total += 0.5 * (y[index] + y[index - 1]) * (x[index] - x[index - 1])
-    }
-    return total
-}
-
-private func downsample(trajectory: Trajectory, maxCount: Int) -> Trajectory {
-    let count = trajectory.t.count
-    guard count > maxCount else { return trajectory }
-    let step = max(1, count / maxCount)
-    let indices = Array(stride(from: 0, to: count, by: step))
-    return Trajectory(
-        t: indices.map { trajectory.t[$0] },
-        bacP10: indices.map { trajectory.bacP10[$0] },
-        bacP50: indices.map { trajectory.bacP50[$0] },
-        bacP90: indices.map { trajectory.bacP90[$0] }
-    )
-}
-
-private func downsample(target: TargetData, maxCount: Int) -> TargetCurve {
-    let count = target.t.count
-    guard count > maxCount else {
-        return TargetCurve(t: target.t, bac: target.bac, weight: target.weight)
-    }
-    let step = max(1, count / maxCount)
-    let indices = Array(stride(from: 0, to: count, by: step))
-    return TargetCurve(
-        t: indices.map { target.t[$0] },
-        bac: indices.map { target.bac[$0] },
-        weight: indices.map { target.weight[$0] }
-    )
 }

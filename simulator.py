@@ -6,9 +6,14 @@ from typing import Dict, Tuple
 
 import numpy as np
 
-from drinks import IntakeQueue
-from dynamics import simulate_with_history
-from schedule import Schedule
+if __package__:
+    from .drinks import IntakeQueue
+    from .dynamics import simulate_with_history
+    from .schedule import Schedule
+else:
+    from drinks import IntakeQueue
+    from dynamics import simulate_with_history
+    from schedule import Schedule
 
 
 def schedule_to_intake(schedule: Schedule) -> IntakeQueue:

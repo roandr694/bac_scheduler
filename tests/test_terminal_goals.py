@@ -1,9 +1,8 @@
 import copy
 import os
-import tempfile
 import unittest
 
-os.environ.setdefault("BAC_SCHEDULER_DB", os.path.join(tempfile.gettempdir(), "bac_scheduler_tests.sqlite3"))
+os.environ["BAC_SCHEDULER_DB"] = ":memory:"
 
 from biology import UserProfile, build_subject, initial_food_buffer, point_estimate_params
 from drinks import DRINK_PRESETS

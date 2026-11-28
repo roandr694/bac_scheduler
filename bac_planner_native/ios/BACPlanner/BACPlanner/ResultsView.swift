@@ -7,6 +7,30 @@ struct ResultsView: View {
     let safetyCeiling: Double
     let isStale: Bool
 
+    private var matchRating: (label: String, color: Color) {
+        switch result.diagnostics.trackingErr {
+        case ..<0.7: return ("Excellent", .green)
+        case ..<1.5: return ("Good", .mint)
+        case ..<3.0: return ("Fair", .orange)
+        default: return ("Loose", .red)
+        }
+    }
+
+    private var planSummary: String {
+        let drinks = result.diagnostics.nDrinks
+        let std = result.diagnostics.totalStdDrinks
+        let peak = formatBac(result.diagnostics.pPeak)
+        let final = formatBac(result.diagnostics.pFinal)
+        if drinks == 0 {
+            return "The selected schedule contains no drinks. The chart shows its distance from your target."
+        }
+        let safety = result.diagnostics.safetyOkPeak
+            ? "stays under your BAC limit"
+            : "would cross your BAC limit — consider lowering the curve"
+        return "\(drinks) drinks (~\(String(format: "%.1f", std)) standard). "
+            + "Cautious-case BAC peaks near \(peak) and ends near \(final), and \(safety)."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -20,19 +44,44 @@ struct ResultsView: View {
                         .background(Color.yellow.opacity(0.22), in: Capsule())
                 }
                 Spacer()
+                Text("Curve match: \(matchRating.label)")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(matchRating.color.opacity(0.18), in: Capsule())
+                    .foregroundStyle(matchRating.color)
             }
+
+            Text(planSummary)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(Color.appSecondaryBackground, in: RoundedRectangle(cornerRadius: 8))
 
             ResultChartView(result: result, phases: phases, riskLines: riskLines, safetyCeiling: safetyCeiling)
                 .frame(height: 280)
 
+            HStack(spacing: 14) {
+                LegendDot(color: .orange, text: "Target you drew", dashed: true)
+                LegendDot(color: .cyan, text: "Likely BAC", dashed: false)
+                LegendDot(color: Color.cyan.opacity(0.4), text: "Range (p10–p90)", dashed: false)
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 10) {
                 DiagnosticTile(title: "Drinks", value: "\(result.diagnostics.nDrinks)")
                 DiagnosticTile(title: "Std Drinks", value: String(format: "%.1f", result.diagnostics.totalStdDrinks))
-                DiagnosticTile(title: "Peak P90", value: formatBac(result.diagnostics.pPeak))
-                DiagnosticTile(title: "Final P90", value: formatBac(result.diagnostics.pFinal))
-                DiagnosticTile(title: "Tracking Error", value: String(format: "%.4f", result.diagnostics.trackingErr))
+                DiagnosticTile(title: "Peak BAC (cautious)", value: formatBac(result.diagnostics.pPeak))
+                DiagnosticTile(title: "Final BAC (cautious)", value: formatBac(result.diagnostics.pFinal))
+                DiagnosticTile(title: "Curve Match", value: matchRating.label)
                 DiagnosticTile(title: "Taper", value: result.diagnostics.taperLabel)
             }
+
+            Text("“Cautious” values are the 90th-percentile (p90) of the uncertainty model — the app plans against a worse-than-typical body response, not the average.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Drink Schedule")
@@ -65,6 +114,22 @@ struct ResultsView: View {
             }
             .padding()
             .background(Color.appSecondaryBackground, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
+struct LegendDot: View {
+    let color: Color
+    let text: String
+    let dashed: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+                .opacity(dashed ? 0.9 : 1)
+            Text(text)
         }
     }
 }

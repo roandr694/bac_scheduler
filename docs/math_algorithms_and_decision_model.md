@@ -171,6 +171,8 @@ $$ F(0) = F_{\mathrm{meal}} e^{-k_F h} $$
 
 where $h$ is hours since the meal.
 
+The fixed one-minute output grid includes internal RK4 substeps at every pour start and end. Each substep holds intake constant at its interior value for all four RK stages. This preserves the scheduled input mass across discontinuities.
+
 The blood ethanol equation is:
 
 $$ \frac{dB}{dt} = (1 - f_{\mathrm{fp}}) \sum_i k_{a,i}^{\mathrm{eff}}(t)S_i(t) - E(C) $$
@@ -360,8 +362,7 @@ points. A $0.01\%$ BAC miss becomes roughly one unit before squaring.
 
 ### 10.2 Safety Ceiling Penalty
 
-The safety ceiling is treated as a hard practical constraint by using a large
-quadratic hinge penalty:
+The search uses a quadratic hinge penalty. Final selection excludes every candidate whose verified pointwise p90 exceeds the ceiling.
 
 $$ J_{\mathrm{peak}}(s) = \lambda_{\mathrm{hard}} \left(100\left[ \max_t b_{90,s}(t) - b_{\max} \right]_+\right)^2 $$
 
@@ -435,6 +436,8 @@ $$ R(b) = \frac{1}{10V_d} V_{\max} \frac{10b}{K_m + 10b} $$
 The time required to decay from $b_0$ to threshold $b_T$ is:
 
 $$ \tau(b_0 \to b_T) = \int_{b_T}^{b_0} \frac{db}{R(b)} $$
+
+For positive $b_T < b_0$, integrating the elimination-only equation gives $\tau=(V_d/V_{\max})[10(b_0-b_T)+K_m\ln(b_0/b_T)]$. Ongoing absorption can extend the time observed in the full simulation.
 
 The max sustainable plateau is the largest $b$ such that:
 
@@ -569,50 +572,39 @@ This does not prescribe the final schedule. It gives the search a useful first
 guess: drink opportunities should be more likely near the parts of the curve
 where the user asks for higher BAC.
 
-## 16. Native iPhone Optimization Method
+## 16. Shared optimization engine
 
-The original computer/web implementation uses the Python backend and a CMA-ES
-optimizer. The native iPhone implementation keeps the same biology equations,
-drink encoding, target-curve objective, safety penalty, terminal-goal rules,
-and RK4 simulation model, but it does not run the Python optimizer on-device.
-
-The iPhone app uses a Swift optimizer designed for local execution:
+The iPhone app calls the Swift engine directly. The browser and desktop Python interface pass a serialized snapshot to a CLI compiled from those same sources. The scientific Python API also exposes the original CMA-ES implementation for experiments.
 
 1. Build the same decision slots from the night timeline.
-2. Create several warm-start schedules from the drawn target curve.
-3. Search with a bounded diagonal evolution strategy.
-4. Score candidate schedules using common random Monte Carlo samples.
-5. Apply local refinements to drink/no-drink, drink type, amount, duration,
-   and coordinated slot moves.
-6. Re-score a shortlist with the selected quality preset's verification
-   ensemble.
-7. Display the final schedule and uncertainty bands from the verification
-   ensemble.
+2. Draw a stratified (low-variance) Monte Carlo ensemble of the subject.
+3. Create several warm-start schedules from the drawn target curve.
+4. Search with a cross-entropy / diagonal evolution strategy on a small
+   stratified search ensemble (common random numbers across a generation).
+5. Polish several distinct candidate basins with local coordinate refinement
+   (drink/no-drink, drink type, amount, duration, and coordinated slot moves).
+6. Select the finalist and render the displayed trajectory on a larger
+   stratified ensemble — the schedule shown is the one that scored best on it.
 
 ```mermaid
 flowchart TB
   A["Drawn target curve"] --> B["Warm-start candidate schedules"]
-  B --> C["Bounded diagonal evolution search"]
-  C --> D["Fast search ensemble"]
-  D --> E["Candidate archive"]
-  E --> F["Local slot refinements"]
-  F --> G["Verification shortlist"]
-  G --> H["Final on-device simulation"]
+  B --> C["Cross-entropy / diagonal search (small stratified ensemble)"]
+  C --> E["Candidate archive"]
+  E --> F["Multi-basin local refinement"]
+  F --> G["Finalists"]
+  G --> H["Selection + display on larger stratified ensemble"]
   H --> I["Displayed schedule and bands"]
 ```
 
-### 16.1 Why the Native Optimizer Is Different
+### 16.1 The Search Distribution
 
-Python CMA-ES estimates a covariance structure across all decision dimensions.
-That is powerful, but it depends on a Python scientific stack and is not a
-natural fit for a self-contained SwiftUI app.
-
-The native method uses a diagonal search distribution instead. It adapts each
-decision dimension independently, then compensates for missing full covariance
-with targeted local moves. The most important local move is a coordinated slot
-shift: it can move a drink decision earlier or later while turning the old slot
-off. This matters because changing one slot at a time can get stuck in
-late-heavy schedules.
+The native method uses a diagonal search distribution. It adapts each decision
+dimension independently, then compensates for missing full covariance with
+targeted local moves. The most important local move is a coordinated slot shift:
+it can move a drink decision earlier or later while turning the old slot off.
+This matters because changing one slot at a time can get stuck in late-heavy
+schedules.
 
 Conceptually:
 
@@ -629,75 +621,54 @@ where:
 - $\epsilon \sim \mathcal{N}(0,1)$.
 - $l_{q,k}$ and $u_{q,k}$ are the same bounds used by the schedule encoding.
 
-After scoring a population, the best candidates update the mean and search
-widths. This is closer to a bounded cross-entropy or diagonal CMA-style method
-than to full CMA-ES.
+After scoring a population, the best (elite) candidates update the mean and
+search widths. This is a bounded cross-entropy / diagonal CMA-style method rather
+than full CMA-ES.
 
-### 16.2 Search Ensemble Versus Verification Ensemble
+### 16.2 Stratified Uncertainty Sampling
 
-The iPhone app separates candidate search from final reporting.
+Earlier on-device versions drew the subject-uncertainty ensemble independently
+and used very small sample counts, so the percentiles that drive the objective —
+the $b_{50}$ we track and the $b_{90}$ we constrain — were dominated by sampling
+noise. The optimizer then partly chased that noise, and more compute did not
+reliably help.
 
-During search, it uses a smaller fixed Monte Carlo ensemble. This keeps the
-app responsive while the optimizer evaluates many candidate schedules. After
-search, it verifies a shortlist using the selected quality preset and displays
-the final trajectory from that verification ensemble.
+The native engine now draws each uncertain parameter with **stratified
+(Latin-hypercube) sampling**. For a parameter $\theta$ with log-normal spread
+$\sigma_\theta$ and $N$ samples, it forms one draw per equal-probability stratum:
+
+$$ u_i = \frac{i + \xi_i}{N}, \quad \xi_i \sim \mathcal{U}(0,1), \quad i = 0,\dots,N-1 $$
+
+$$ \theta^{(i)} = \theta_0 \exp\!\big(\sigma_\theta\, \Phi^{-1}(u_i)\big) $$
+
+where $\Phi^{-1}$ is the inverse standard-normal CDF and the strata are shuffled
+independently across parameters. The marginal distribution of each parameter is
+unchanged — only its coverage is even — so for the same $N$ the percentile
+estimates are far less noisy than independent draws.
+
+### 16.3 Two Consistent Stratified Ensembles
+
+The app keeps a small search ensemble for the inner loop (thousands of
+evaluations) and a larger one for the finalists and the displayed trajectory.
+Search and final rankings can differ. The selector compares complete candidates and includes a zero-intake baseline. Only finalists satisfying the modeled peak and enforced terminal limits enter the final fitness comparison. The reported schedule, diagnostics and displayed percentiles use the same selected ensemble.
+
+A vectorized RK4 integrator advances the whole ensemble in one contiguous buffer
+with reused scratch (no per-step allocation), which is what makes these larger
+ensembles affordable on-device.
 
 Current native presets:
 
-| Preset | Slot size | Search samples | Verification samples | Iterations | Population | Practical meaning |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Quick | 20 min | 6 | 8 | 16 | 16 | Fast preview; useful for exploring settings. |
-| Standard | 15 min | 8 | 24 | 28 | 22 | Default balance for normal use. |
-| High | 15 min | 12 | 40 | 36 | 24 | Better target tracking and smoother uncertainty, slower. |
+| Preset | Slot size | Search samples | Selection samples | Iterations | Population | Refine basins | Practical meaning |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Quick | 15 min | 24 | 48 | 18 | 20 | 3 | Fast preview; useful for exploring settings. |
+| Standard | 15 min | 30 | 72 | 28 | 24 | 4 | Default balance for normal use. |
+| High | 15 min | 36 | 96 | 30 | 28 | 5 | Largest search budget. |
 
-These numbers are intentionally smaller than a workstation Python run. The
-tradeoff is local privacy and no server dependency versus less exhaustive
-global search.
+### 16.4 Reproducibility and limits
 
-### 16.3 Differences From the Computer/Python Result
+The shared engine uses fixed seeds for search sampling, final sampling and candidate generation. Equal inputs and quality select the same algorithm on every interface. Saved snapshot IDs and dates are independent of the calculation. Platform math libraries can introduce floating-point differences.
 
-The native and Python results should usually be close, but they are not expected
-to be identical.
-
-Reasons include:
-
-- The Python backend uses full CMA-ES; the iPhone app uses a diagonal bounded
-  evolution strategy plus local refinements.
-- Random number generators differ between Python/NumPy and Swift.
-- The iPhone app uses smaller Monte Carlo ensembles, especially in Quick and
-  Standard mode.
-- The iPhone search verifies a shortlist rather than running a larger backend
-  verification ensemble.
-- Floating-point and percentile calculations are implemented separately.
-- A mixed discrete search can have several schedules with similar fitness but
-  visibly different drink timing.
-
-Therefore, the correct expectation is behavioral parity, not bit-for-bit parity:
-same model, same objective, same constraints, but not necessarily the same exact
-schedule.
-
-### 16.4 Native Limitations
-
-The on-device method has practical limitations:
-
-- It does not prove global optimality. It searches a difficult mixed discrete
-  space and returns the best schedule found within the preset budget.
-- Quick mode can miss early-rise targets or choose a rougher schedule.
-- High mode is more reliable but can take noticeably longer on older iPhones.
-- Very dense timelines, many drink options, or many phases increase the search
-  dimension and make matching harder.
-- Smaller verification ensembles make uncertainty bands noisier than a large
-  desktop/backend run.
-- If the target curve asks for a physiologically implausible rise or a plateau
-  inconsistent with the available phases and drinks, no optimizer can make the
-  result follow it exactly.
-- Saved calculated results are snapshots. If the app's optimizer improves
-  later, old saved result graphs remain exactly as originally calculated until
-  the user builds a new plan.
-
-The iPhone app is therefore best understood as a local planning optimizer. It is
-private and self-contained, but it trades some exhaustive search power for
-on-device execution.
+Each preset searches a finite set of candidates and draws a different ensemble. A larger budget does not guarantee a better score. The reported p90 is pointwise at the simulation grid times and describes model uncertainty. Saved results retain the calculation made by their original engine version.
 
 ## 17. Why the Optimized Curve May Not Match the Target
 
@@ -765,8 +736,7 @@ unless incorporated into the curve.
 
 ### Safety ceiling is hard
 
-The ceiling is not a suggestion. Violating the upper percentile creates a large
-quadratic penalty.
+A quadratic penalty guides the search. The final feasibility check rejects a candidate if its modeled pointwise p90 crosses the configured ceiling.
 
 ### Terminal goals are visible
 

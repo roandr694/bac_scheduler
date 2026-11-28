@@ -68,7 +68,7 @@ struct PlanView: View {
                     ) {
                         store.markCurveChanged()
                     }
-                    .frame(height: 315)
+                    .frame(height: 345)
 
                     HStack(spacing: 12) {
                         Button {

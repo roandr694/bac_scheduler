@@ -26,16 +26,17 @@ Public API:
   optimize_schedule
 """
 
-from biology import UserProfile, build_subject, sample_subject_params, initial_food_buffer
-from drinks import DRINK_PRESETS, DrinkType
-from trajectories import TargetTrajectory, target_from_anchors
-from feasibility import analyze_feasibility, FeasibilityReport
-from optimizer import optimize_schedule
+from .biology import UserProfile, build_subject, sample_subject_params, initial_food_buffer
+from .drinks import DRINK_PRESETS, DrinkType
+from .trajectories import TargetTrajectory, target_from_anchors
+from .feasibility import analyze_feasibility, FeasibilityReport
+from .optimizer import optimize_schedule
+from .planner import run_planner
 
 __all__ = [
     "UserProfile", "build_subject", "sample_subject_params", "initial_food_buffer",
     "DRINK_PRESETS", "DrinkType",
     "TargetTrajectory", "target_from_anchors",
     "analyze_feasibility", "FeasibilityReport",
-    "optimize_schedule",
+    "optimize_schedule", "run_planner",
 ]

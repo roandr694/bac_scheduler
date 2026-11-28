@@ -117,7 +117,7 @@ final class PlannerStore: ObservableObject {
             return
         }
 
-        optimizationTask?.cancel()
+        cancelBuild()
         let snapshot = currentSnapshot
         let title = planTitle
         let progressBox = CalculationProgressBox()
@@ -126,7 +126,7 @@ final class PlannerStore: ObservableObject {
         errorMessage = nil
 
         let calculation = Task.detached(priority: .userInitiated) {
-            try await NightCurveEngine.optimize(snapshot: snapshot) { value in
+            try NightCurveEngine.optimize(snapshot: snapshot) { value in
                 Task {
                     await progressBox.set(value)
                 }
@@ -145,14 +145,17 @@ final class PlannerStore: ObservableObject {
         optimizationTask = Task {
             do {
                 var result = try await calculation.value
+                guard !Task.isCancelled else { return }
                 result.title = title.isEmpty ? result.title : title
                 currentResult = result
-                analysis = result.terminalAnalysis
+                refreshAnalysis()
                 isCalculating = false
                 calculationProgress = 1
             } catch is CancellationError {
+                guard !Task.isCancelled else { return }
                 isCalculating = false
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
                 isCalculating = false
             }
@@ -274,6 +277,7 @@ final class PlannerStore: ObservableObject {
     }
 
     private func apply(snapshot: PlannerSnapshot) {
+        cancelBuild()
         profile = snapshot.profile
         phases = snapshot.phases
         customDrinks = Self.mergeCustomDrinks(customDrinks, snapshot.customDrinks)
@@ -295,9 +299,6 @@ final class PlannerStore: ObservableObject {
                 phases[index].menu = []
             } else {
                 phases[index].menu = phases[index].menu.filter { validKeys.contains($0) }
-                if phases[index].menu.isEmpty {
-                    phases[index].menu = Defaults.builtInDrinks.map(\.key)
-                }
             }
         }
     }

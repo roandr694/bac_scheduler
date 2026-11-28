@@ -43,7 +43,31 @@ final class NightCurveTests: XCTestCase {
         XCTAssertEqual(first.fingerprint(), second.fingerprint())
     }
 
-    func testQuickOptimizerProducesResultOnDevice() async throws {
+    func testShortPoursConserveMassAcrossSampleBoundaries() {
+        let params = SubjectParams(vd: [50], vmax: [0], km: [0.12], firstPass: [0], foodGain: [0], foodRate: [0])
+        for start in [0.0, 7.5, 25.0] {
+            let events = EventArrays(start: [start / 3600], end: [(start + 30) / 3600],
+                                     rate: [14.0 * 120.0], ka: [0])
+            let integrator = EnsembleIntegrator(events: events, params: params)
+            var y = integrator.makeInitialState(initialFood: 0)
+            integrator.step(0, &y, 1.0 / 60)
+            XCTAssertEqual(y[0], 14, accuracy: 1e-10)
+        }
+    }
+
+    func testIndividualServingCannotCrossIntoDryPhase() throws {
+        var plan = Defaults.defaultSnapshot()
+        plan.quality = .quick
+        plan.phases = [
+            Phase(id: UUID(), name: "A", duration: 0.25, mode: .individualServings, style: .relaxed, menu: ["beer"]),
+            Phase(id: UUID(), name: "B", duration: 0.5, mode: .noDrinks, style: .relaxed, menu: [])
+        ]
+        let result = try NightCurveEngine.optimize(snapshot: plan)
+        XCTAssertTrue(result.schedule.isEmpty)
+        XCTAssertEqual(result.diagnostics.pPeak, 0)
+    }
+
+    func testQuickOptimizerProducesResultOnDevice() throws {
         var snapshot = Defaults.defaultSnapshot()
         snapshot.quality = .quick
         snapshot.phases = [
@@ -56,7 +80,7 @@ final class NightCurveTests: XCTestCase {
             Anchor(t: 1.0, bac: 0.01, label: "end", weight: nil)
         ]
 
-        let result = try await NightCurveEngine.optimize(snapshot: snapshot)
+        let result = try NightCurveEngine.optimize(snapshot: snapshot)
 
         XCTAssertEqual(result.inputFingerprint, snapshot.fingerprint())
         XCTAssertFalse(result.trajectory.t.isEmpty)

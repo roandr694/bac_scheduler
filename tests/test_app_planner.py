@@ -1,8 +1,7 @@
 import os
-import tempfile
 import unittest
 
-os.environ["BAC_SCHEDULER_DB"] = os.path.join(tempfile.gettempdir(), "bac_scheduler_tests.sqlite3")
+os.environ["BAC_SCHEDULER_DB"] = ":memory:"
 
 from stage4.app import DEFAULT_CONSTRAINTS, DEFAULT_PROFILE, app, reset_db
 

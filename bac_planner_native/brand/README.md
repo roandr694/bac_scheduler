@@ -1,6 +1,6 @@
 # NightCurve Brand Assets
 
-`NightCurveIcon-source.png` is the 1024px source artwork used to derive the
+[NightCurveIcon-1024.png](../ios/BACPlanner/BACPlanner/Assets.xcassets/AppIcon.appiconset/NightCurveIcon-1024.png) is the 1024px source artwork used to derive the
 iOS app icon set and `NightCurveLogo` image set.
 
 Generated with the built-in image generation tool.

@@ -1,5 +1,14 @@
 import SwiftUI
 
+#if canImport(UIKit)
+import UIKit
+private func curveImpactHaptic() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+private func curveSelectionHaptic() { UISelectionFeedbackGenerator().selectionChanged() }
+#else
+private func curveImpactHaptic() {}
+private func curveSelectionHaptic() {}
+#endif
+
 struct CurveEditorView: View {
     @Binding var anchors: [Anchor]
     let phases: [Phase]
@@ -9,6 +18,12 @@ struct CurveEditorView: View {
     let tEnd: Double
     let safetyCeiling: Double
     var onChanged: () -> Void
+
+    /// Index currently being dragged, so we can highlight it.
+    @State private var activeIndex: Int?
+
+    private let minTimeGapHr = 0.05      // keep anchors from stacking in time
+    private let anchorHitRadius: CGFloat = 26
 
     private var maxBAC: Double {
         let anchorMax = anchors.map(\.bac).max() ?? 0
@@ -27,82 +42,158 @@ struct CurveEditorView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let plot = plotRect(in: geometry.size)
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geometry in
+                let plot = plotRect(in: geometry.size)
 
-            ZStack(alignment: .topLeading) {
-                Canvas { context, size in
-                    drawBackground(context: &context, plot: plot)
-                    drawPhases(context: &context, plot: plot)
-                    drawRiskLines(context: &context, plot: plot)
-                    drawAxes(context: &context, plot: plot)
-                    if let suggestedAnchors {
+                ZStack(alignment: .topLeading) {
+                    Canvas { context, _ in
+                        drawBackground(context: &context, plot: plot)
+                        drawPhases(context: &context, plot: plot)
+                        drawRiskLines(context: &context, plot: plot)
+                        drawAxes(context: &context, plot: plot)
+                        if let suggestedAnchors {
+                            drawLine(
+                                context: &context,
+                                anchors: suggestedAnchors,
+                                plot: plot,
+                                color: Color.green.opacity(0.75),
+                                lineWidth: 2,
+                                dashed: true
+                            )
+                        }
                         drawLine(
                             context: &context,
-                            anchors: suggestedAnchors,
+                            anchors: anchors,
                             plot: plot,
-                            color: Color.green.opacity(0.75),
-                            lineWidth: 2,
-                            dashed: true
+                            color: .orange,
+                            lineWidth: 3,
+                            dashed: false
                         )
                     }
-                    drawLine(
-                        context: &context,
-                        anchors: anchors,
-                        plot: plot,
-                        color: .orange,
-                        lineWidth: 3,
-                        dashed: false
-                    )
-                }
+                    .contentShape(Rectangle())
+                    .gesture(addAnchorGesture(plot: plot))
 
-                ForEach(phaseRanges, id: \.start) { range in
-                    Text(range.phase.name)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .frame(width: max(40, x(range.end, plot: plot) - x(range.start, plot: plot) - 6))
-                        .position(
-                            x: (x(range.start, plot: plot) + x(range.end, plot: plot)) / 2,
-                            y: plot.minY + 12
-                        )
-                }
-
-                ForEach(anchors.indices, id: \.self) { index in
-                    let anchor = anchors[index]
-                    VStack(spacing: 3) {
-                        Text(formatBac(anchor.bac))
+                    ForEach(phaseRanges, id: \.start) { range in
+                        Text(range.phase.name)
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(.thinMaterial, in: Capsule())
-                        Circle()
-                            .fill(Color.appBackground)
-                            .overlay(Circle().stroke(Color.orange, lineWidth: 3))
-                            .frame(width: 22, height: 22)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .frame(width: max(40, x(range.end, plot: plot) - x(range.start, plot: plot) - 6))
+                            .position(
+                                x: (x(range.start, plot: plot) + x(range.end, plot: plot)) / 2,
+                                y: plot.minY + 12
+                            )
                     }
-                    .position(x: x(anchor.t, plot: plot), y: y(anchor.bac, plot: plot) - 16)
-                    .gesture(
-                        DragGesture(coordinateSpace: .named("curve-editor"))
-                            .onChanged { value in
-                                guard anchors.indices.contains(index) else { return }
-                                anchors[index].bac = clampedBAC(fromY: value.location.y, plot: plot)
-                            }
-                            .onEnded { _ in
-                                anchors.sort { $0.t < $1.t }
-                                onChanged()
-                            }
-                    )
-                    .accessibilityLabel(anchor.label ?? "Curve anchor")
-                    .accessibilityValue(formatBac(anchor.bac))
+
+                    ForEach(anchors.indices, id: \.self) { index in
+                        anchorHandle(index: index, plot: plot)
+                    }
                 }
+                .coordinateSpace(name: "curve-editor")
+                .background(Color.appBackground, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.appSeparator, lineWidth: 1))
             }
-            .coordinateSpace(name: "curve-editor")
-            .background(Color.appBackground, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.appSeparator, lineWidth: 1))
+
+            Text("Drag a point to reshape. Tap empty space to add one, long-press a middle point to remove it.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
     }
+
+    // MARK: - Anchor handle
+
+    @ViewBuilder
+    private func anchorHandle(index: Int, plot: CGRect) -> some View {
+        let anchor = anchors[index]
+        let isEndpoint = index == 0 || index == anchors.count - 1
+        let isActive = activeIndex == index
+        VStack(spacing: 3) {
+            Text(formatBac(anchor.bac))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(.thinMaterial, in: Capsule())
+            Circle()
+                .fill(Color.appBackground)
+                .overlay(Circle().stroke(Color.orange, lineWidth: isActive ? 4 : 3))
+                .frame(width: isActive ? 26 : 22, height: isActive ? 26 : 22)
+        }
+        .position(x: x(anchor.t, plot: plot), y: y(anchor.bac, plot: plot) - 16)
+        .gesture(
+            DragGesture(coordinateSpace: .named("curve-editor"))
+                .onChanged { value in
+                    guard anchors.indices.contains(index) else { return }
+                    if activeIndex != index {
+                        activeIndex = index
+                        curveSelectionHaptic()
+                    }
+                    anchors[index].bac = clampedBAC(fromY: value.location.y, plot: plot)
+                    if !isEndpoint {
+                        anchors[index].t = clampedTime(fromX: value.location.x, index: index, plot: plot)
+                    }
+                }
+                .onEnded { _ in
+                    activeIndex = nil
+                    anchors.sort { $0.t < $1.t }
+                    onChanged()
+                }
+        )
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                removeAnchor(at: index)
+            }
+        )
+        .accessibilityLabel(anchor.label ?? "Curve point at \(formatHours(anchor.t))")
+        .accessibilityValue(formatBac(anchor.bac))
+    }
+
+    // MARK: - Editing gestures
+
+    private func addAnchorGesture(plot: CGRect) -> some Gesture {
+        SpatialTapGesture(coordinateSpace: .named("curve-editor"))
+            .onEnded { value in
+                addAnchor(at: value.location, plot: plot)
+            }
+    }
+
+    private func addAnchor(at location: CGPoint, plot: CGRect) {
+        let newT = time(fromX: location.x, plot: plot)
+        let newBac = clampedBAC(fromY: location.y, plot: plot)
+        // Ignore taps that land on an existing point (those are drags).
+        for anchor in anchors {
+            let dx = x(anchor.t, plot: plot) - location.x
+            let dy = (y(anchor.bac, plot: plot) - 16) - location.y
+            if (dx * dx + dy * dy).squareRoot() < anchorHitRadius { return }
+        }
+        var updated = anchors
+        updated.append(Anchor(t: newT, bac: newBac, label: nil, weight: nil))
+        updated.sort { $0.t < $1.t }
+        anchors = updated
+        curveImpactHaptic()
+        onChanged()
+    }
+
+    private func removeAnchor(at index: Int) {
+        guard anchors.indices.contains(index) else { return }
+        // Keep the endpoints (start and after-night end) so the curve always
+        // spans the full night, and never drop below a usable handful of points.
+        guard index != 0, index != anchors.count - 1, anchors.count > 3 else { return }
+        anchors.remove(at: index)
+        activeIndex = nil
+        curveImpactHaptic()
+        onChanged()
+    }
+
+    private func clampedTime(fromX rawX: CGFloat, index: Int, plot: CGRect) -> Double {
+        let proposed = time(fromX: rawX, plot: plot)
+        let lower = index > 0 ? anchors[index - 1].t + minTimeGapHr : 0
+        let upper = index < anchors.count - 1 ? anchors[index + 1].t - minTimeGapHr : tEnd
+        return min(max(proposed, lower), max(lower, upper))
+    }
+
+    // MARK: - Geometry
 
     private func plotRect(in size: CGSize) -> CGRect {
         CGRect(
@@ -119,6 +210,11 @@ struct CurveEditorView: View {
 
     private func y(_ bac: Double, plot: CGRect) -> CGFloat {
         plot.maxY - plot.height * CGFloat(min(max(bac / maxBAC, 0), 1))
+    }
+
+    private func time(fromX rawX: CGFloat, plot: CGRect) -> Double {
+        let fraction = Double((rawX - plot.minX) / plot.width)
+        return min(max(0, fraction * tEnd), tEnd)
     }
 
     private func clampedBAC(fromY rawY: CGFloat, plot: CGRect) -> Double {

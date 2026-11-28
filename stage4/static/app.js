@@ -29,7 +29,7 @@ function escapeHtml(value) {
 
 function formatBac(value) {
   if (value === null || value === undefined) return "none";
-  return `${Number(value).toFixed(2)}%`;
+  return `${Number(value).toFixed(3)}%`;
 }
 
 function formatHours(value) {
@@ -57,6 +57,7 @@ function setStateFromConfig(data) {
     customDrinks: data.custom_drinks || [],
     activePlanId: data.active_plan_id,
     activeProfileId: data.active_profile_id,
+    quality: data.quality || "standard",
     profile: clone(data.profile),
     phases: clone(data.phases || data.itinerary || []),
     constraints: clone(data.constraints),
@@ -85,6 +86,7 @@ function defaultDrinkMenu() {
 
 function plannerPayload() {
   return {
+    quality: STATE.quality,
     profile: STATE.profile,
     phases: STATE.phases,
     constraints: STATE.constraints,
@@ -136,6 +138,8 @@ async function apiFetch(url, options = {}) {
 
 async function loadConfig() {
   const data = await apiFetch("/api/config");
+  terminalAnalysis = null;
+  hideResults();
   setStateFromConfig(data);
   renderAll();
   await requestAnalysis();
@@ -143,6 +147,8 @@ async function loadConfig() {
 
 async function refreshConfigFromServer() {
   const data = await apiFetch("/api/config");
+  terminalAnalysis = null;
+  hideResults();
   setStateFromConfig(data);
   renderAll();
   await requestAnalysis();
@@ -273,10 +279,12 @@ async function loadSelectedPlan() {
     STATE.activePlanId = plan.id;
     STATE.activeProfileId = plan.profile_id;
     STATE.planName = plan.name;
-    STATE.profile = profile ? profilePayloadFromRecord(profile) : STATE.profile;
+    STATE.profile = plan.profile || (profile ? profilePayloadFromRecord(profile) : clone(CONFIG.profile));
+    STATE.quality = plan.quality || "standard";
     STATE.phases = clone(plan.phases);
     STATE.constraints = { ...STATE.constraints, ...plan.constraints };
     STATE.terminalGoal = plan.terminal_goal;
+    BAC_MAX = STATE.constraints.safety_ceiling;
     anchors = clone(plan.anchors);
     setupDirty = false;
     terminalAnalysis = null;
@@ -550,6 +558,7 @@ function renderConstraintsPanel() {
   block.className = "panel-block";
   block.innerHTML = `
     <h3>Constraints</h3>
+    <label>Calculation quality <select id="quality-select">${enumOptionsFromArray(["quick", "standard", "high"], STATE.quality)}</select></label>
     <p class="panel-copy">The safety ceiling is always enforced. Terminal goals are visible planning aids.</p>
     <div class="field-grid">
       <div><label>Safety ceiling BAC</label><input type="number" step="0.005" data-constraint="safety_ceiling" value="${STATE.constraints.safety_ceiling}"></div>
@@ -559,6 +568,10 @@ function renderConstraintsPanel() {
     <div class="terminal-goal-options" id="terminal-goal-options"></div>
   `;
   el.replaceChildren(block);
+  block.querySelector("#quality-select").addEventListener("change", e => {
+    STATE.quality = e.target.value;
+    hideResults();
+  });
   block.querySelectorAll("[data-constraint]").forEach(input => {
     input.addEventListener("change", e => {
       STATE.constraints[e.target.dataset.constraint] = Number(e.target.value);
@@ -724,7 +737,8 @@ async function regenerateCurve() {
     const data = await apiFetch("/api/regenerate", {
       method: "POST",
       body: {
-        profile: STATE.profile,
+        quality: STATE.quality,
+    profile: STATE.profile,
         phases: STATE.phases,
         constraints: STATE.constraints,
       },
@@ -980,7 +994,7 @@ function onDragMove(e) {
       break;
     }
   }
-  dragging.bac = newBac;
+  dragging.bac = Math.min(BAC_MAX, newBac);
   renderEditor();
 }
 
